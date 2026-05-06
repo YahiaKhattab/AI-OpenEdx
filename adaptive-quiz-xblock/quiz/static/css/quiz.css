@@ -1,8 +1,3 @@
-/* ══════════════════════════════════════════════════════════════
-   Adaptive Quiz XBlock — Professional UI
-   Aesthetic: Refined Academic — clean, premium, trustworthy
-   ══════════════════════════════════════════════════════════════ */
-
 /* ── Tokens ──────────────────────────────────────────────────────────── */
 .aq-root {
   --aq-primary: #2B4EDE;
@@ -542,7 +537,7 @@
   flex-direction: column;
   gap: 8px;
   margin-bottom: 8px;
-  min-height:300px;
+  min-height:200px;
 }
 
 .aq-list label {

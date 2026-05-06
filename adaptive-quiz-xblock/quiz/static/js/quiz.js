@@ -1,5 +1,3 @@
-/* ── Adaptive Quiz XBlock — quiz.js ────────────────────────────────── */
-
 function AdaptiveQuizXBlock(runtime, element, initArgs) {
   var LONG_TIME_CONTEXT_THRESHOLD_MS = 90 * 1000;
   var SHORT_READING_SLIP_THRESHOLD_MS = 6 * 1000;
