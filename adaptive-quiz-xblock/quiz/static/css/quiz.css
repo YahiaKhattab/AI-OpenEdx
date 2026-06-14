@@ -1002,7 +1002,7 @@
   flex-direction: column;
   gap: 8px;
   margin-bottom: 8px;
-  min-height: 200px;
+  min-height:200px;
 }
 
 .aq-list label {
