@@ -16,7 +16,7 @@
   }
 
   var s = document.createElement("script");
-  s.src = "http://172.18.0.1:8100/tracker.js";
+  s.src = "http://localhost:8100/tracker.js";
   s.async = true;
   (document.head || document.documentElement).appendChild(s);
 })();

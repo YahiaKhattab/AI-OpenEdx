@@ -18,7 +18,7 @@ app.add_middleware(
         "http://13.60.63.227.nip.io",
         "http://studio.13.60.63.227.nip.io",
         "http://apps.13.60.63.227.nip.io",
-        "http://13.60.63.227:8100",
+        "http://localhost:8100",
         "http://13.60.63.227",
     ],
     allow_credentials=True,
