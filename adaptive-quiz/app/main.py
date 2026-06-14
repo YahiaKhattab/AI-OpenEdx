@@ -15,11 +15,9 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://13.60.63.227.nip.io",
-        "http://studio.13.60.63.227.nip.io",
-        "http://apps.13.60.63.227.nip.io",
+        "http://local.openedx.io",
+        "http://apps.local.openedx.io",
         "http://localhost:8100",
-        "http://13.60.63.227",
     ],
     allow_credentials=True,
     allow_methods=["*"],
