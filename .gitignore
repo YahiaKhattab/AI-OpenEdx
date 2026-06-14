@@ -11,3 +11,9 @@ node_modules/
 # OS
 .DS_Store
 
+
+# Local data + env backups
+data/
+.env*
+!.env.example
+nohup.out
