@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Default FastAPI backend URL — can override in Studio
 # ---------------------------------------------------------------------------
-DEFAULT_BACKEND_URL = "http://host.docker.internal:8100"
+DEFAULT_BACKEND_URL = "http://172.18.0.1:8100"
 
 QUESTION_GENERATE_TIMEOUT = 120
 DIAGNOSTIC_GENERATE_TIMEOUT = 120
@@ -709,7 +709,7 @@ help="Default fallback course identifier used if no learner-selected course is a
         <div class="aqs-field">
         <label class="aqs-label">Backend URL</label>
         <input type="text" name="backend_url" class="aqs-input" value="{self.backend_url}">
-        <span class="aqs-hint">Example: http://host.docker.internal:8100</span>
+        <span class="aqs-hint">Example: http://172.18.0.1:8100</span>
         </div>
 
         <div class="aqs-field">

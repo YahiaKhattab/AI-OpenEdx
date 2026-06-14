@@ -1,4 +1,4 @@
-const API = "http://localhost:8100";
+const API = "http://172.18.0.1:8100";
 
 // Session state
 const session = {

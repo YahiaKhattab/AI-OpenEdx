@@ -12,20 +12,19 @@ app = FastAPI(
     description="AI-powered adaptive quiz backend for Open edX",
     version="0.1.0"
 )
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://local.openedx.io",
-        "https://local.openedx.io",
-        "http://apps.local.openedx.io",
-        "https://apps.local.openedx.io",
+        "http://13.60.63.227.nip.io",
+        "http://studio.13.60.63.227.nip.io",
+        "http://apps.13.60.63.227.nip.io",
+        "http://13.60.63.227:8100",
+        "http://13.60.63.227",
     ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
 @app.on_event("startup")
 async def startup():
     await connect_db()

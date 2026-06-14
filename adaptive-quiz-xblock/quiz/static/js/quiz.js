@@ -16,7 +16,7 @@
   }
 
   var s = document.createElement("script");
-  s.src = "http://localhost:8100/tracker.js";
+  s.src = "http://172.18.0.1:8100/tracker.js";
   s.async = true;
   (document.head || document.documentElement).appendChild(s);
 })();
@@ -548,6 +548,42 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         }
         allContentItems = data.items || [];
         renderContentPicker(allContentItems);
+        var selectAllBtn = $('#aq-btn-select-all');
+var selectedCount = $('#aq-content-selected-count');
+
+function updateSelectAllState() {
+  var checkboxes = element.querySelectorAll('#aq-content-list input[type=checkbox]');
+  var checked = element.querySelectorAll('#aq-content-list input[type=checkbox]:checked');
+  var allChecked = checkboxes.length > 0 && checked.length === checkboxes.length;
+  if (selectAllBtn) selectAllBtn.textContent = allChecked ? 'Deselect all' : 'Select all';
+  if (selectedCount) selectedCount.textContent = checked.length + ' selected';
+
+  var continueBtn = $('#aq-btn-content-start');
+  if (continueBtn) {
+    continueBtn.textContent = checked.length > 0
+      ? 'Continue with ' + checked.length + ' lecture' + (checked.length === 1 ? '' : 's') + ' →'
+      : 'Continue →';
+  }
+}
+
+if (selectAllBtn) {
+  selectAllBtn.addEventListener('click', function() {
+    var checkboxes = element.querySelectorAll('#aq-content-list input[type=checkbox]');
+    var checked = element.querySelectorAll('#aq-content-list input[type=checkbox]:checked');
+    var shouldCheck = checked.length !== checkboxes.length;
+    checkboxes.forEach(function(cb) { cb.checked = shouldCheck; });
+    element.querySelectorAll('#aq-content-list label').forEach(function(label) {
+      label.classList.toggle('aq-content-checked', shouldCheck);
+    });
+    updateSelectAllState();
+  });
+}
+
+element.addEventListener('change', function(e) {
+  if (e.target && e.target.type === 'checkbox' && e.target.closest('#aq-content-list')) {
+    updateSelectAllState();
+  }
+});
         initContentFilters(allContentItems);
       },
       error: function () { alert('Could not load course content.'); showScreen(state.singleCourseFlow ? 'start' : 'course'); }
@@ -560,8 +596,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     updateSetupStepLabels();
     list.innerHTML = '';
     if (!items || items.length === 0) {
-      list.innerHTML = '<p style="color:#6B7280;font-size:.88rem;padding:16px 0;">No content matches the selected filters.</p>';
-      showScreen('content');
+list.innerHTML = '<div class="aq-content-empty">No content matches your filters — try adjusting the week or search term.</div>';      showScreen('content');
       return;
     }
     items.forEach(function (item) {
@@ -981,8 +1016,22 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     );
     guidance.setAttribute('data-recommended-mode', framing.recommendedMode || 'normal_practice');
     if (labelEl) labelEl.textContent = copy.label;
-    if (titleEl) titleEl.textContent = copy.title;
-    if (textEl) textEl.textContent = copy.text;
+
+if (titleEl) {
+  titleEl.style.opacity = '0';
+  setTimeout(function() {
+    titleEl.textContent = copy.title;
+    titleEl.style.opacity = '1';
+  }, 100);
+}
+
+if (textEl) {
+  textEl.style.opacity = '0';
+  setTimeout(function() {
+    textEl.textContent = copy.text;
+    textEl.style.opacity = '1';
+  }, 120);
+}
 
     if (signalsEl) {
       signalsEl.innerHTML = '';
@@ -1182,7 +1231,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     var diffBadge = $('#aq-badge-diff');
     var counter = $('#aq-counter');
     var progress = $('#aq-progress-bar');
-    if (topicBadge) topicBadge.textContent = question.topic || 'General';
+    if (topicBadge) {
+      topicBadge.textContent = question.topic || 'General';
+      topicBadge.title = question.topic || 'General';
+    }
     if (counter) {
       counter.textContent = question.is_recovery_step
         ? 'Guided step'
@@ -1192,6 +1244,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       var d = question.difficulty || 3;
       diffBadge.textContent = DIFF_LABEL[d] || 'Medium';
       diffBadge.className = 'aq-tag aq-tag-diff ' + (DIFF_CLASS[d] || '');
+      // retrigger animation
+      diffBadge.style.animation = 'none';
+      void diffBadge.offsetWidth;
+      diffBadge.style.animation = '';
     }
     if (progress)
       progress.style.width = Math.round((seenNow / state.maxQuestionsCurrent) * 100) + '%';
@@ -1613,6 +1669,14 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
 
     var qtEl = $('#aq-question-text');
     if (qtEl) qtEl.textContent = q.question;
+    if (qtEl) {
+      qtEl.style.opacity = '0';
+      qtEl.textContent = q.question;
+      requestAnimationFrame(function () {
+        qtEl.style.transition = 'opacity .18s ease';
+        qtEl.style.opacity = '1';
+      });
+    }
 
     ['A', 'B', 'C', 'D'].forEach(function (key) {
       var btn = $('#aq-opt-' + key);
@@ -2780,15 +2844,15 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
                 'See the reasoning path',
                 'Work through step by step'
               ], context)
-            : primaryActionId === 'one_more_like_this'
-              ? pickCopyVariant('explanation_used_reinforce_title', [
-                'Reinforce it once more',
-                'Confirm it once more'
-              ], context)
-              : pickCopyVariant('explanation_used_continue_title', [
-                'Ready to move on',
-                'Continue from here'
-              ], context),
+              : primaryActionId === 'one_more_like_this'
+                ? pickCopyVariant('explanation_used_reinforce_title', [
+                  'Reinforce it once more',
+                  'Confirm it once more'
+                ], context)
+                : pickCopyVariant('explanation_used_continue_title', [
+                  'Ready to move on',
+                  'Continue from here'
+                ], context),
           text: buildNextStepRationale(stateKey, primaryActionId, context)
         };
       }
@@ -2807,20 +2871,20 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
               'Work through step by step',
               'Break down the answer'
             ], context)
-          : primaryActionId === 'one_more_like_this'
-            ? pickCopyVariant('thoughtful_reinforce_title', [
-              'Stay with the concept once more',
-              'Check the idea once more'
-            ], context)
-            : primaryActionId === 'advance'
-              ? pickCopyVariant('thoughtful_advance_title', [
-                'Keep moving carefully',
-                'Continue with care'
+            : primaryActionId === 'one_more_like_this'
+              ? pickCopyVariant('thoughtful_reinforce_title', [
+                'Stay with the concept once more',
+                'Check the idea once more'
               ], context)
-              : pickCopyVariant(context.isLowConfidence ? 'low_confidence_wrong_title' : 'thoughtful_explain_title', [
-                context.isLowConfidence ? 'Clarify the concept first' : 'See a clearer explanation',
-                context.isLowConfidence ? 'Stabilize the idea first' : 'Reframe the idea first'
-              ], context),
+              : primaryActionId === 'advance'
+                ? pickCopyVariant('thoughtful_advance_title', [
+                  'Keep moving carefully',
+                  'Continue with care'
+                ], context)
+                : pickCopyVariant(context.isLowConfidence ? 'low_confidence_wrong_title' : 'thoughtful_explain_title', [
+                  context.isLowConfidence ? 'Clarify the concept first' : 'See a clearer explanation',
+                  context.isLowConfidence ? 'Stabilize the idea first' : 'Reframe the idea first'
+                ], context),
         text: buildNextStepRationale(stateKey, primaryActionId, context)
       };
     }
@@ -2840,15 +2904,15 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
                 'See the reasoning path',
                 'Break down the answer'
               ], context)
-            : primaryActionId === 'start_recovery'
-              ? pickCopyVariant('explanation_used_support_title', [
-                'Try a guided step',
-                'Use a guided example'
-              ], context)
-              : pickCopyVariant('explanation_used_continue_title', [
-                'Continue with the next step',
-                'Move on from here'
-              ], context),
+              : primaryActionId === 'start_recovery'
+                ? pickCopyVariant('explanation_used_support_title', [
+                  'Try a guided step',
+                  'Use a guided example'
+                ], context)
+                : pickCopyVariant('explanation_used_continue_title', [
+                  'Continue with the next step',
+                  'Move on from here'
+                ], context),
           text: buildNextStepRationale(stateKey, primaryActionId, context)
         };
       }
@@ -2867,20 +2931,20 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
               'Break down the answer',
               'Clarify the concept distinction'
             ], context)
-          : primaryActionId === 'advance'
-            ? pickCopyVariant('correction_advance_title', [
-              'Keep going, then check the pattern',
-              'Continue and watch the pattern'
-            ], context)
-            : context.isMediumOrHighConfidence
-              ? pickCopyVariant('confident_mistake_title', [
-                'Correct the idea first',
-                'Clarify the misconception'
+            : primaryActionId === 'advance'
+              ? pickCopyVariant('correction_advance_title', [
+                'Keep going, then check the pattern',
+                'Continue and watch the pattern'
               ], context)
-              : pickCopyVariant('neutral_wrong_title', [
-                'Clarify the idea first',
-                'Review the concept first'
-              ], context),
+              : context.isMediumOrHighConfidence
+                ? pickCopyVariant('confident_mistake_title', [
+                  'Correct the idea first',
+                  'Clarify the misconception'
+                ], context)
+                : pickCopyVariant('neutral_wrong_title', [
+                  'Clarify the idea first',
+                  'Review the concept first'
+                ], context),
         text: buildNextStepRationale(stateKey, primaryActionId, context)
       };
     }
@@ -2901,10 +2965,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
               'Make the answer feel solid',
               'Work through why it fits'
             ], context)
-          : pickCopyVariant('uncertain_success_continue_title', [
-            'Keep it steady',
-            'Continue with confidence'
-          ], context),
+            : pickCopyVariant('uncertain_success_continue_title', [
+              'Keep it steady',
+              'Continue with confidence'
+            ], context),
         text: buildNextStepRationale(stateKey, primaryActionId, context)
       };
     }
@@ -2967,7 +3031,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         : primary.id === 'step_by_step_explanation'
           ? ['concept_bridge', 'explain_simpler', 'one_more_like_this', 'continue_normally', 'advance']
           : primary.id === 'concept_bridge'
-          ? ['step_by_step_explanation', 'explain_simpler', 'one_more_like_this', 'continue_normally', 'advance']
+            ? ['step_by_step_explanation', 'explain_simpler', 'one_more_like_this', 'continue_normally', 'advance']
             : ['concept_bridge', 'step_by_step_explanation', 'explain_simpler', 'one_more_like_this', 'continue_normally', 'advance'];
     var forwardActionId = null;
     if (!context.sessionComplete && primary.id !== 'advance' && primary.id !== 'continue_normally') {
@@ -3177,7 +3241,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     var fillEl = $('#aq-mastery-fill');
     var pctEl = $('#aq-mastery-pct');
     if (fillEl) fillEl.style.width = pct + '%';
-    if (pctEl) pctEl.textContent = pct + '%';
+    var delta = pct - state.lastMasteryPct;
+    var delta
 
     var supportRow = $('#aq-support-row');
     if (supportRow) {
@@ -3202,8 +3267,15 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     var nextStep = chooseNextLearningAction(nextStepContext, availableActions);
     renderNextStepPanel(nextStep);
 
-    if (nextBtn) {
+       if (nextBtn) {
       nextBtn.classList.toggle('aq-hidden', !!(nextStep && nextStep.primary));
+    }
+    var deltaText = '';
+    if (typeof delta === 'number' && delta !== 0) {
+        deltaText = delta > 0 ? ' ↑' : ' ↓';
+    }
+    if (pctEl) {
+        pctEl.textContent = pct + '%' + deltaText;
     }
 
     if (recoveryOfferVisible) {
@@ -5052,8 +5124,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       btn.onclick = null;
       return;
     }
-
-    topicEl.textContent = 'Focused on: ' + followUp.topicText;
+    topicEl.textContent = 'Follow up focused on: ' + followUp.topicText;
     btn.onclick = function () {
       startFocusedFollowUp(followUp);
     };
@@ -5094,11 +5165,31 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
 
     // Animate ring
     var ring = $('#aq-ring-fill');
-    if (ring) {
-      var circumference = 326.7;
-      var offset = circumference - (pct / 100) * circumference;
-      setTimeout(function () { ring.style.strokeDashoffset = offset; }, 100);
-    }
+var numEl = $('#aq-score-num');
+if (ring) {
+  var circumference = 326.7;
+  var offset = circumference - (pct / 100) * circumference;
+  setTimeout(function () { ring.style.strokeDashoffset = offset; }, 120);
+  ring.classList.remove('ring-strong', 'ring-mid', 'ring-weak');
+  if (pct >= 75) ring.classList.add('ring-strong');
+  else if (pct >= 50) ring.classList.add('ring-mid');
+  else ring.classList.add('ring-weak');
+}
+
+if (numEl) {
+  numEl.textContent = '0';
+  var countTarget = score;
+  var countDuration = 900;
+  var countStart = Date.now();
+  function animateCount() {
+    var elapsed = Date.now() - countStart;
+    var progress = Math.min(elapsed / countDuration, 1);
+    var eased = 1 - Math.pow(1 - progress, 3);
+    numEl.textContent = Math.round(eased * countTarget);
+    if (progress < 1) requestAnimationFrame(animateCount);
+  }
+  setTimeout(function() { requestAnimationFrame(animateCount); }, 120);
+}
 
     // Stats
     var els = {
@@ -5385,7 +5476,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         actionsHtml =
           '<div class="aq-session-actions-wrap">' +
           (followUp
-            ? '<div class="aq-follow-up-sub aq-follow-up-sub-card">Focused on: ' + escapeHtml(followUp.topicText) + '</div>'
+            ? '<div class="aq-follow-up-sub aq-follow-up-sub-card">Follow up focused on: ' + escapeHtml(followUp.topicText) + '</div>'
             : '') +
           '<div class="aq-session-actions">' +
           actionButtons.join('') +
@@ -5394,8 +5485,17 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       }
 
       var card = document.createElement('div');
-      card.className = 'aq-session-card' + (isFollowUp ? ' aq-session-card-followup' : '');
-      card.innerHTML =
+      var strengthClass = '';
+      if (!isFollowUp) {
+        if (pct >= 75) {
+          strengthClass = ' aq-session-card-strong';
+        } else if (pct >= 50) {
+          strengthClass = ' aq-session-card-mid';
+        } else {
+          strengthClass = ' aq-session-card-weak';
+        }
+      }
+      card.className = 'aq-session-card' + (isFollowUp ? ' aq-session-card-followup' : '') + strengthClass; card.innerHTML =
         '<div class="aq-session-card-top">' +
         '<div>' +
         '<div class="aq-session-date">' + formatDateTime(session.ended_at || session.started_at) + '</div>' +
@@ -5627,6 +5727,12 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       label.textContent = 'Incorrect';
     }
 
+    var reviewCard = element.querySelector('.aq-review-card');
+if (reviewCard) {
+  reviewCard.classList.remove('review-correct', 'review-incorrect');
+  reviewCard.classList.add(q.is_correct ? 'review-correct' : 'review-incorrect');
+}
+
     $('#aq-review-time-chip').textContent = 'Time: ' + formatMs(q.time_spent_ms || 0);
     var confidenceChip = $('#aq-review-confidence-chip');
     if (confidenceChip) {
@@ -5695,6 +5801,9 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       nextBtn.disabled = reviewState.questionIndex === total - 1;
       nextBtn.textContent = '→';
     }
+
+    var navCounter = $('#aq-review-nav-counter');
+if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / ' + total;
   }
 
   function openSessionReview(session) {
@@ -5730,10 +5839,19 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         ' · ' + formatMistakeCountLabel(mistakeCount),
       items: reviewData.entries
     });
+    var modal = $('#aq-review-modal .aq-modal');
+  if (modal) modal.classList.add('aq-modal-mistake-mode');
   }
 
   function closeSessionReview() {
-    $('#aq-review-modal').classList.add('aq-hidden');
+  var modal = $('#aq-review-modal');
+  if (!modal) return;
+  modal.style.opacity = '0';
+  modal.style.transition = 'opacity .18s ease';
+  setTimeout(function() {
+    modal.classList.add('aq-hidden');
+    modal.style.opacity = '';
+    modal.style.transition = '';
     document.body.classList.remove('aq-modal-open');
     reviewState.items = [];
     reviewState.questionIndex = 0;
@@ -5741,7 +5859,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     reviewState.badge = 'Session Review';
     reviewState.title = 'Session Review';
     reviewState.subtitle = '—';
-  }
+    var m = $('#aq-review-modal .aq-modal');
+    if (m) m.classList.remove('aq-modal-mistake-mode');
+  }, 180);
+}
 
   function openSessionReviewById(sessionId, triggerBtn) {
     if (!sessionId) return;
@@ -6807,6 +6928,93 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         reviewState.questionIndex < items.length - 1) {
         reviewState.questionIndex += 1;
         renderReviewQuestion();
+      }
+    }
+  });
+
+  (function() {
+  var helpTotal = 7;
+  var helpCur = 0;
+  var helpDotsWrap = $('#aq-help-dots');
+  var helpDots = [];
+
+  if (!helpDotsWrap) return;
+
+  for (var i = 0; i < helpTotal; i++) {
+    var d = document.createElement('button');
+    d.className = 'aq-help-dot' + (i === 0 ? ' active' : '');
+    d.setAttribute('aria-label', 'Go to step ' + (i + 1));
+    d.setAttribute('type', 'button');
+    d.setAttribute('data-index', String(i));
+    helpDotsWrap.appendChild(d);
+    helpDots.push(d);
+  }
+
+  helpDotsWrap.addEventListener('click', function(e) {
+    var btn = e.target.closest('.aq-help-dot');
+    if (!btn) return;
+    helpGoTo(parseInt(btn.getAttribute('data-index'), 10));
+  });
+
+  function helpGoTo(n) {
+    var prevCard = element.querySelector('#aq-help-step-' + helpCur);
+    if (prevCard) prevCard.classList.remove('active');
+    helpDots[helpCur].classList.remove('active');
+    helpCur = n;
+    var nextCard = element.querySelector('#aq-help-step-' + helpCur);
+    if (nextCard) {
+      nextCard.classList.remove('active');
+      void nextCard.offsetWidth;
+      nextCard.classList.add('active');
+    }
+    helpDots[helpCur].classList.add('active');
+
+    var fill = $('#aq-help-progress-fill');
+    var label = $('#aq-help-progress-label');
+    if (fill) fill.style.width = (((helpCur + 1) / helpTotal) * 100) + '%';
+    if (label) label.textContent = (helpCur + 1) + ' of ' + helpTotal;
+
+    var prevBtn = $('#aq-help-btn-prev');
+    var nextBtn = $('#aq-help-btn-next');
+    if (prevBtn) prevBtn.disabled = helpCur === 0;
+    if (nextBtn) {
+      nextBtn.textContent = helpCur === helpTotal - 1 ? 'Got it ✓' : 'Next →';
+    }
+  }
+
+  helpGoTo(0);
+
+  var helpPrevBtn = $('#aq-help-btn-prev');
+  var helpNextBtn = $('#aq-help-btn-next');
+
+  if (helpPrevBtn) {
+    helpPrevBtn.addEventListener('click', function() {
+      if (helpCur > 0) helpGoTo(helpCur - 1);
+    });
+  }
+
+  if (helpNextBtn) {
+    helpNextBtn.addEventListener('click', function() {
+      if (helpCur < helpTotal - 1) {
+        helpGoTo(helpCur + 1);
+      } else {
+        goHome();
+      }
+    });
+  }
+})();
+
+  document.addEventListener('keydown', function (e) {
+    var screen = element.querySelector('#aq-screen-question');
+    if (!screen || screen.classList.contains('aq-hidden')) return;
+    if (state.answered) return;
+
+    var key = e.key.toUpperCase();
+    if (['A', 'B', 'C', 'D'].indexOf(key) !== -1) {
+      var btn = $('#aq-opt-' + key);
+      if (btn && !btn.disabled) {
+        e.preventDefault();
+        handleOptionClick(key);
       }
     }
   });
