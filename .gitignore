@@ -17,3 +17,7 @@ data/
 .env*
 !.env.example
 nohup.out
+CLAUDE.local.md
+.local-project/
+.local-reference/
+.claude/settings.local.json
