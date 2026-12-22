@@ -38,6 +38,7 @@ ANSWER_FIELDS = ("correct_answer", "explanation")
 LEARNER_SETTINGS = {
     "answer_mode": ("check", "instant"),
     "ask_confidence": (True, False),
+    "appearance": ("auto", "light", "dark"),
 }
 ANSWER_FIRST = {"success": False, "error": "Please answer the question first."}
 
@@ -254,6 +255,7 @@ help="Default fallback course identifier used if no learner-selected course is a
             "questions_seen": self.questions_seen,
             "session_score": self.session_score,
             "settings": self._settings(),
+            "course_id": self.selected_course_id or self.course_id,
         })
         return frag
 

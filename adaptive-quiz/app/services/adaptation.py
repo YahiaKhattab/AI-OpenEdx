@@ -140,32 +140,32 @@ def explain_mastery_change(
     if rule != "calibrated":
         return None
 
-    difficulty = difficulty or select_difficulty(mastery)
-    predicted = p_correct(mastery_to_theta(mastery), DIFFICULTY_B[difficulty])
-    if predicted < 0.5:
+    fitting = select_difficulty(mastery)
+    difficulty = difficulty or fitting
+    if difficulty > fitting:
         reason = (
-            "This question was harder than your level, so getting it right counts more."
+            "This question was above your level, so getting it right counts more."
             if correct else
-            "This question was harder than your level, so the mistake counts less."
+            "This question was above your level, so the mistake costs less."
         )
-    elif predicted > TARGET_BAND[1]:
+    elif difficulty < fitting:
         reason = (
-            "This question was easy for your level, so it counts a little."
+            "This question was below your level, so it adds only a little."
             if correct else
-            "This question was easy for your level, so the mistake counts more."
+            "This question was below your level, so the mistake costs more."
         )
     else:
         reason = (
-            "You answered a question at your level correctly."
+            "You got a question at your level right."
             if correct else
             "This question was at your level, so there is something to review here."
         )
 
     if normalize_confidence_level(confidence) == "low":
-        reason += " You were not sure, so it counts less."
+        reason += " You were not sure, which makes the change smaller."
     elif compute_time_weight(time_ms, time_context=time_context) < 1.0:
         speed = "answered very quickly" if time_ms < 8_000 else "took longer than usual"
-        reason += f" You {speed}, so it counts less."
+        reason += f" You {speed}, which makes the change smaller."
     return reason
 
 

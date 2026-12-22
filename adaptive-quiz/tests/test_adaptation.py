@@ -105,13 +105,26 @@ def test_diagnostic_does_not_overwrite_practice():
 
 
 @pytest.mark.parametrize("correct, difficulty, extra, words", [
-    (True, 5, {}, "harder than your level"), (True, 1, {}, "easy for your level"), (True, 2, {}, "at your level"),
-    (False, 5, {}, "harder than your level"), (False, 1, {}, "easy for your level"), (False, 2, {}, "at your level"),
+    (True, 5, {}, "above your level"), (True, 1, {}, "below your level"), (True, 2, {}, "at your level"),
+    (False, 5, {}, "above your level"), (False, 1, {}, "below your level"), (False, 2, {}, "at your level"),
     (True, 2, {"confidence": "low"}, "not sure"), (True, 2, {"time_ms": 3000}, "very quickly"),
     (True, 2, {"time_ms": 95000}, "took longer")])
 def test_learner_is_told_why_mastery_changed(correct, difficulty, extra, words):
     reason = rules.explain_mastery_change(0.5, correct, **{"time_ms": 15000, "difficulty": difficulty, **extra})
     assert words in reason
+
+
+@pytest.mark.parametrize("percent", range(0, 101, 4))
+def test_reason_agrees_with_the_level_line(percent):
+    """Seen in Open edX: a question that fits the level was called harder than the level."""
+    mastery = percent / 100
+    fitting = rules.select_difficulty(mastery)
+    for correct in (True, False):
+        for difficulty in range(1, 6):
+            reason = rules.explain_mastery_change(mastery, correct, 3000, difficulty=difficulty)
+            place = "at" if difficulty == fitting else "above" if difficulty > fitting else "below"
+            assert f"{place} your level" in reason
+            assert not ("counts more" in reason and "counts less" in reason)
 
 
 def test_thesis_rule_gives_no_reason_because_its_step_is_fixed():

@@ -1,8 +1,4 @@
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/tabler-icons.min.css">
-
 <div class="aq-root" id="aq-root">
-
-  <!-- Settings: opened from the start, question and starting-level screens -->
   <form class="aq-settings aq-hidden" id="aq-settings" aria-labelledby="aq-settings-title">
     <h2 class="aq-settings-title" id="aq-settings-title" tabindex="-1">Settings</h2>
     <fieldset>
@@ -10,614 +6,155 @@
       <label><input type="radio" name="answer_mode" value="check"><span>Let me check it before sending</span></label>
       <label><input type="radio" name="answer_mode" value="instant"><span>Send it right away</span></label>
     </fieldset>
-    <label><input type="checkbox" name="ask_confidence"><span>Ask how sure I am</span></label>
+    <label class="aq-settings-row"><input type="checkbox" name="ask_confidence"><span>Ask how sure I am</span></label>
+    <fieldset class="aq-settings-last">
+      <legend>Colours</legend>
+      <label><input type="radio" name="appearance" value="auto"><span>Same as the page</span></label>
+      <label><input type="radio" name="appearance" value="light"><span>Light</span></label>
+      <label><input type="radio" name="appearance" value="dark"><span>Dark</span></label>
+    </fieldset>
     <p class="aq-settings-status" id="aq-settings-status" role="status"></p>
     <button type="button" class="aq-second-btn" id="aq-btn-settings-close">Done</button>
   </form>
 
-
-  <!-- ── START SCREEN ───────────────────────────────────────────────── -->
+  <!-- ── START: lectures, mode and length on one screen ── -->
   <div class="aq-screen" id="aq-screen-start">
-    <div class="aq-hero">
-      <button class="aq-help-trigger" id="aq-btn-help" type="button" aria-label="How this works">
-        <span aria-hidden="true">i</span>
-      </button>
-      <div class="aq-hero-badge">AI-Powered Learning</div>
-      <h1 class="aq-hero-title">$display_name</h1>
-      <p class="aq-hero-sub">Practice smarter with questions that adjust to your level,
-        flag weak spots, and guide you through them.</p>
-      <div class="aq-feature-row">
-        <div class="aq-feature-chip"><span class="aq-chip-icon">💡</span>Instant explanations</div>
-        <div class="aq-feature-chip"><span class="aq-chip-icon">⚡</span>Adaptive difficulty</div>
-        <div class="aq-feature-chip"><span class="aq-chip-icon">📊</span>Mastery tracking</div>
-      </div>
-      <div class="aq-start-controls">
-        <label class="aq-field-label">QUESTIONS PER SESSION</label>
-        <div class="aq-pill-selector" id="aq-pill-selector">
-          <button class="aq-pill" data-value="5">5</button>
-          <button class="aq-pill aq-pill-active" data-value="10">10</button>
-          <button class="aq-pill" data-value="15">15</button>
-          <input type="hidden" id="aq-question-count" value="10">
+    <div class="aq-quiz">
+      <div class="aq-page-head">
+        <div>
+          <h2 class="aq-page-title" id="aq-start-title" tabindex="-1">$display_name</h2>
+          <p class="aq-page-sub">Questions come from your lectures and adjust to your level.</p>
+        </div>
+        <div class="aq-page-links">
+          <button type="button" class="aq-text-btn" id="aq-btn-progress-start">My progress</button>
+          <button type="button" class="aq-text-btn" id="aq-btn-history-start">Past sessions</button>
+          <button type="button" class="aq-text-btn" id="aq-btn-help">How it works</button>
+          <button type="button" class="aq-text-btn" data-aq-settings aria-expanded="false" aria-controls="aq-settings">Settings</button>
         </div>
       </div>
-      <div class="aq-hero-actions">
-        <button type="button" class="aq-btn aq-btn-ghost" data-aq-settings aria-expanded="false" aria-controls="aq-settings">Settings</button>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-progress-start">View My Progress</button>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-history-start">
-          <span>Session History</span>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 4.5v3.75l2.5 1.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
-              stroke-linejoin="round" />
-            <path d="M13 8a5 5 0 1 1-1.46-3.54" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
-              stroke-linejoin="round" />
-            <path d="M11.4 1.9V4.6H14.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
-              stroke-linejoin="round" />
-          </svg>
-        </button>
-        <button class="aq-btn aq-btn-primary aq-btn-large" id="aq-btn-start">
-          <span>Start Quiz</span>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
-              stroke-linejoin="round" />
-          </svg>
-        </button>
+
+      <div class="aq-field-row aq-hidden" id="aq-course-field">
+        <label for="aq-course">Course</label>
+        <select id="aq-course"></select>
       </div>
+
+      <div class="aq-strip aq-hidden" id="aq-resume">
+        <p><strong>Unfinished session:</strong> <span id="aq-resume-text"></span></p>
+        <button type="button" class="aq-second-btn" id="aq-btn-resume">Continue</button>
+      </div>
+
+      <p class="aq-explanation-loading aq-inline-wait" id="aq-start-wait" role="status">
+        <span class="aq-inline-spinner" aria-hidden="true"></span>Loading your lectures…
+      </p>
+      <p class="aq-side-error aq-hidden" id="aq-start-error" role="alert"></p>
+      <button type="button" class="aq-second-btn aq-hidden" id="aq-btn-start-retry">Try again</button>
+
+      <form class="aq-split aq-hidden" id="aq-start-form">
+        <div class="aq-split-main"><fieldset>
+          <legend class="aq-section-title">What do you want to practise?</legend>
+          <div class="aq-find aq-hidden" id="aq-find">
+            <label class="aq-visually-hidden" for="aq-find-text">Find a lecture</label>
+            <input type="search" id="aq-find-text" placeholder="Find a lecture" autocomplete="off">
+            <button type="button" class="aq-text-btn" id="aq-btn-select-all">Select all</button>
+          </div>
+          <div class="aq-pick-list" id="aq-content-list"></div>
+          <p class="aq-level-text aq-hidden" id="aq-content-empty">No lecture matches. Try another word.</p>
+        </fieldset></div>
+
+        <div class="aq-split-side">
+          <div class="aq-side-note aq-hidden" id="aq-first-time">
+            <strong>First, a short check</strong>
+            <p id="aq-first-time-text"></p>
+          </div>
+          <fieldset id="aq-mode-field">
+            <legend class="aq-section-title">How?</legend>
+            <div class="aq-pick-list">
+              <label class="aq-pick" data-mode="normal_practice">
+                <input type="radio" name="mode" value="normal_practice">
+                <span class="aq-pick-text">
+                  <span><strong>Normal practice</strong> <span class="aq-pick-tag aq-hidden">Recommended</span></span>
+                  <span class="aq-pick-note">A mix of new, weak and strong topics.</span>
+                </span>
+              </label>
+              <label class="aq-pick" data-mode="weakness_review">
+                <input type="radio" name="mode" value="weakness_review">
+                <span class="aq-pick-text">
+                  <span><strong>Weakness review</strong> <span class="aq-pick-tag aq-hidden">Recommended</span></span>
+                  <span class="aq-pick-note">Starts with your weakest topics and recent mistakes.</span>
+                </span>
+              </label>
+              <label class="aq-pick" data-mode="challenge">
+                <input type="radio" name="mode" value="challenge">
+                <span class="aq-pick-text">
+                  <span><strong>Challenge</strong> <span class="aq-pick-tag aq-hidden">Recommended</span></span>
+                  <span class="aq-pick-note">Harder questions on your strongest topics.</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend class="aq-ask-title">Number of questions</legend>
+            <div class="aq-choice-row aq-counts">
+              <label class="aq-choice"><input type="radio" name="count" value="5"><span>5</span></label>
+              <label class="aq-choice"><input type="radio" name="count" value="10" checked><span>10</span></label>
+              <label class="aq-choice"><input type="radio" name="count" value="15"><span>15</span></label>
+            </div>
+          </fieldset>
+          <div class="aq-side-end">
+            <button type="submit" class="aq-main-btn" id="aq-btn-start" disabled>Choose a lecture</button>
+            <p class="aq-level-text aq-hidden" id="aq-start-note"></p>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 
-  <!-- ── HELP / INSTRUCTIONS ─────────────────────────────────────────── -->
+  <!-- ── HOW IT WORKS ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-help">
-    <div class="aq-panel aq-help-panel">
-      <div class="aq-panel-header aq-panel-header-with-action">
-        <div class="aq-panel-header-main">
-          <div class="aq-step-badge">Instructions</div>
-          <h2 class="aq-panel-title">How StudyPath works</h2>
-          <p class="aq-panel-sub">A quick guide to the adaptive quiz flow and the support you may encounter.</p>
+    <div class="aq-quiz">
+      <div class="aq-page-head">
+        <h2 class="aq-page-title" id="aq-help-title" tabindex="-1">How it works</h2>
+        <div class="aq-page-links"><button type="button" class="aq-text-btn" data-aq-home>Back to start</button></div>
+      </div>
+      <dl class="aq-help">
+        <div>
+          <dt>Your level</dt>
+          <dd>Each topic has a level from 0 to 100%. It rises with right answers and falls with wrong ones. A question above your level moves it more when you get it right.</dd>
         </div>
-        <button class="aq-icon-btn" id="aq-btn-help-back" type="button" aria-label="Back to home">
-          <span class="aq-home-glyph" aria-hidden="true">⌂</span>
-        </button>
-      </div>
-
-      <!-- <div class="aq-help-grid">
-        <section class="aq-help-card">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number">1.</span> Your quiz adapts as you answer</h3>
-          <p class="aq-help-card-text">StudyPath adjusts topic choice, difficulty, and support based on your answers,
-            confidence, timing, and recent progress.</p>
-        </section>
-        <section class="aq-help-card">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number">2.</span> A short assessment may appear for
-            new lectures</h3>
-          <p class="aq-help-card-text">Before your first session on a new lecture, you may see some calibration
-            questions. It sets your starting mastery levels so the quiz can personalise immediately.</p>
-        </section>
-        <section class="aq-help-card">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number">3.</span> Choose the right practice mode</h3>
-          <p class="aq-help-card-text">Normal Practice balances growth across selected topics. Weakness Review focuses
-            on shaky areas. Challenge stretches stronger areas when the selected lecture scope is ready.</p>
-        </section>
-        <section class="aq-help-card">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number">4.</span> Feedback is structured around
-            learning</h3>
-          <p class="aq-help-card-text">After each answer you'll see an explanation, mastery update,
-            and a panel that recommends your most useful next action ,
-            whether that's continuing, reinforcing, or another explanation format.</p>
-        </section>
-        <section class="aq-help-card">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number">5.</span> Guided recovery appears when
-            support is useful</h3>
-          <p class="aq-help-card-text">If the system detects struggle, it may offer a worked example: a fully solved
-            question with step-by-step
-            reasoning, followed by one focused recovery question on the same concept.</p>
-        </section>
-        <section class="aq-help-card">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number">6.</span> Your dashboard changes perspective
-          </h3>
-          <p class="aq-help-card-text">The dashboard adapts to the selected course. It may emphasize repair, growth, or
-            stretch potential depending on your recent progress.</p>
-        </section>
-        <section class="aq-help-card aq-help-card-note">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number"
-              style="background:rgba(199,210,254,.45);color:var(--aq-primary);">✦</span> Unfinished sessions can be
-            resumed</h3>
-          <p class="aq-help-card-text">If you leave a session early, you'll be offered the choice to continue
-            where you left off or start a new one next time you start a quiz.</p>
-        </section>
-        <section class="aq-help-card aq-help-card-note">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number"
-              style="background:rgba(199,210,254,.45);color:var(--aq-primary);">✦</span> Confidence prompts are optional
-          </h3>
-          <p class="aq-help-card-text">You can ignore optional confidence prompts, but using them helps the system
-            choose
-            better support.</p>
-        </section>
-        <section class="aq-help-card aq-help-card-note">
-          <h3 class="aq-help-card-title"><span class="aq-help-card-number"
-              style="background:rgba(199,210,254,.45);color:var(--aq-primary);">✦</span> Accessibility support</h3>
-          <p class="aq-help-card-text">Use Read Aloud on any explanation to listen to the current feedback. This does
-            not affect your score or progress.</p>
-        </section>
-      </div>
-
-      <div class="aq-help-path">
-        <h3 class="aq-help-card-title">Typical session path</h3>
-        <div class="aq-help-path-steps">
-          <span class="aq-help-path-step">Choose content</span>
-          <span class="aq-help-path-arrow">→</span>
-          <span class="aq-help-path-step">Pick a mode</span>
-          <span class="aq-help-path-arrow">→</span>
-          <span class="aq-help-path-step">[Assessment if new]</span>
-          <span class="aq-help-path-arrow">→</span>
-          <span class="aq-help-path-step">Answer adaptive questions</span>
-          <span class="aq-help-path-arrow">→</span>
-          <span class="aq-help-path-step">Use support when needed</span>
-          <span class="aq-help-path-arrow">→</span>
-          <span class="aq-help-path-step">Finish with results</span>
-          <span class="aq-help-path-arrow">→</span>
-          <span class="aq-help-path-step">View dashboard</span>
+        <div>
+          <dt>The first time</dt>
+          <dd>A new lecture begins with a short check that finds your starting level. It is not graded.</dd>
         </div>
-      </div>
-
-      <div class="aq-panel-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-help-back-bottom" type="button">Back to Home</button>
-      </div> -->
-
-      <div class="aq-help-progress-row">
-  <div class="aq-help-progress-track">
-    <div class="aq-help-progress-fill" id="aq-help-progress-fill" style="width:14.28%"></div>
-  </div>
-  <span class="aq-help-progress-label" id="aq-help-progress-label">1 of 7</span>
-</div>
-
-<div class="aq-help-dots" id="aq-help-dots"></div>
-
-<div class="aq-help-stage">
-
-  <div class="aq-help-step active" id="aq-help-step-0">
-    <div class="aq-help-step-meta">
-      <div class="aq-help-step-num">1</div>
-      <span class="aq-help-step-label">The adaptive engine</span>
-    </div>
-    <div class="aq-help-step-body">
-      <div class="aq-help-icon-wrap">
-        <i class="ti ti-adjustments-horizontal" aria-hidden="true"></i>
-      </div>
-      <div class="aq-help-step-copy">
-        <h3 class="aq-help-step-title">The quiz adapts to you in real time</h3>
-        <p class="aq-help-step-text">Every question is chosen based on your current mastery, recent mistakes, response time, and confidence. The system constantly re-evaluates what you need most such as harder questions when you're doing well, support when you're struggling.</p>
-      </div>
-    </div>
-    <div class="aq-help-chips">
-      <span class="aq-help-chip">Adaptive difficulty</span>
-      <span class="aq-help-chip">Topic selection</span>
-      <span class="aq-help-chip">Response time signals</span>
-      <span class="aq-help-chip">Confidence tracking</span>
-    </div>
-  </div>
-
-  <div class="aq-help-step" id="aq-help-step-1">
-    <div class="aq-help-step-meta">
-      <div class="aq-help-step-num">2</div>
-      <span class="aq-help-step-label">Before you start</span>
-    </div>
-    <div class="aq-help-step-body">
-      <div class="aq-help-icon-wrap aq-help-icon-amber">
-        <i class="ti ti-clipboard-check" aria-hidden="true"></i>
-      </div>
-      <div class="aq-help-step-copy">
-        <h3 class="aq-help-step-title">A short assessment may run first</h3>
-        <p class="aq-help-step-text">If you're starting a lecture for the first time, you'll see some calibration questions before the quiz begins. It sets your starting mastery level so the system can personalise questions better</p>
-      </div>
-    </div>
-    <div class="aq-help-detail-grid">
-      <div class="aq-help-detail-card aq-help-detail-amber">
-        <div class="aq-help-detail-title">When it appears</div>
-        <div class="aq-help-detail-desc">Only for lectures you haven't practised before</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-amber">
-        <div class="aq-help-detail-title">How long</div>
-        <div class="aq-help-detail-desc">Question count depends on number of topics for each lecture + 2-3 questions</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-primary">
-        <div class="aq-help-detail-title">Is it graded?</div>
-        <div class="aq-help-detail-desc">It calibrates your starting mastery levels</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-primary">
-        <div class="aq-help-detail-title">After it finishes</div>
-        <div class="aq-help-detail-desc">Your baseline is shown, then you can start an actual quiz</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="aq-help-step" id="aq-help-step-2">
-    <div class="aq-help-step-meta">
-      <div class="aq-help-step-num">3</div>
-      <span class="aq-help-step-label">Practice modes</span>
-    </div>
-    <div class="aq-help-step-body">
-      <div class="aq-help-icon-wrap aq-help-icon-success">
-        <i class="ti ti-layout-grid" aria-hidden="true"></i>
-      </div>
-      <div class="aq-help-step-copy">
-        <h3 class="aq-help-step-title">Pick the mode that fits where you are</h3>
-        <p class="aq-help-step-text">Before each session you choose a practice mode. The system reads your mastery signals for the selected content and recommends the most suitable one, but you can always decide.</p>
-      </div>
-    </div>
-    <div class="aq-help-detail-grid">
-      <div class="aq-help-detail-card aq-help-detail-primary">
-        <div class="aq-help-detail-title">Normal Practice</div>
-        <div class="aq-help-detail-desc">Balanced growth across selected topics. Best everyday choice.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-amber">
-        <div class="aq-help-detail-title">Weakness Review</div>
-        <div class="aq-help-detail-desc">Focused repair on your shaky areas. More guided support.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-purple">
-        <div class="aq-help-detail-title">Challenge</div>
-        <div class="aq-help-detail-desc">Harder questions on your strongest topics. Unlocks when ready.</div>
-      </div>
-      <div class="aq-help-detail-card">
-        <div class="aq-help-detail-title">How the recommendation works</div>
-        <div class="aq-help-detail-desc">Based on your weak and strong topic counts and recent accuracy for the selected lectures.</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="aq-help-step" id="aq-help-step-3">
-    <div class="aq-help-step-meta">
-      <div class="aq-help-step-num">4</div>
-      <span class="aq-help-step-label">After each answer</span>
-    </div>
-    <div class="aq-help-step-body">
-      <div class="aq-help-icon-wrap aq-help-icon-teal">
-        <i class="ti ti-messages" aria-hidden="true"></i>
-      </div>
-      <div class="aq-help-step-copy">
-        <h3 class="aq-help-step-title">Feedback is more than correct or incorrect</h3>
-        <p class="aq-help-step-text">After every answer you receive a structured explanation, a mastery update, and a next best step panel that recommends the most useful action based on how your learner signals</p>
-      </div>
-    </div>
-    <div class="aq-help-chips">
-      <span class="aq-help-chip aq-help-chip-teal">Continue</span>
-      <span class="aq-help-chip aq-help-chip-teal">Simpler explanation</span>
-      <span class="aq-help-chip aq-help-chip-teal">Step-by-step reasoning</span>
-      <span class="aq-help-chip aq-help-chip-teal">Concept bridge</span>
-      <span class="aq-help-chip aq-help-chip-teal">Guided recovery</span>
-      <span class="aq-help-chip aq-help-chip-teal">One more like this</span>
-    </div>
-    <div class="aq-help-note">
-      The next step is a recommendation, not a requirement. You can always choose a different option or continue to the next question.
-    </div>
-  </div>
-
-  <div class="aq-help-step" id="aq-help-step-4">
-    <div class="aq-help-step-meta">
-      <div class="aq-help-step-num">5</div>
-      <span class="aq-help-step-label">Guided recovery</span>
-    </div>
-    <div class="aq-help-step-body">
-      <div class="aq-help-icon-wrap aq-help-icon-danger">
-        <i class="ti ti-lifebuoy" aria-hidden="true"></i>
-      </div>
-      <div class="aq-help-step-copy">
-        <h3 class="aq-help-step-title">When you're struggling, support kicks in</h3>
-        <p class="aq-help-step-text">If the system detects repeated difficulty on a concept, it offers a guided recovery step. You can accept or skip. It's always your choice.</p>
-      </div>
-    </div>
-    <div class="aq-help-detail-grid">
-      <div class="aq-help-detail-card aq-help-detail-danger">
-        <div class="aq-help-detail-title">Worked example</div>
-        <div class="aq-help-detail-desc">A fully solved question with step-by-step reasoning shown before you try again.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-danger">
-        <div class="aq-help-detail-title">Recovery question</div>
-        <div class="aq-help-detail-desc">One focused question on the same concept after the worked example.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-danger">
-        <div class="aq-help-detail-title">When it triggers</div>
-        <div class="aq-help-detail-desc">Repeated mistakes on the same topic, especially when you were actively thinking.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-danger">
-        <div class="aq-help-detail-title">Can you skip it?</div>
-        <div class="aq-help-detail-desc">Yes, "Continue normally" skips the recovery and resumes the quiz.</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="aq-help-step" id="aq-help-step-5">
-    <div class="aq-help-step-meta">
-      <div class="aq-help-step-num">6</div>
-      <span class="aq-help-step-label">Progress tracking</span>
-    </div>
-    <div class="aq-help-step-body">
-      <div class="aq-help-icon-wrap aq-help-icon-purple">
-        <i class="ti ti-dashboard" aria-hidden="true"></i>
-      </div>
-      <div class="aq-help-step-copy">
-        <h3 class="aq-help-step-title">Your dashboard shows you what to do next</h3>
-        <p class="aq-help-step-text">After each session your progress dashboard updates. It doesn't just show what happened; it tells you what to focus on next based on your current state.</p>
-      </div>
-    </div>
-    <div class="aq-help-detail-grid">
-      <div class="aq-help-detail-card aq-help-detail-purple">
-        <div class="aq-help-detail-title">Topic mastery</div>
-        <div class="aq-help-detail-desc">Per-topic mastery bars grouped by lecture and content type.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-purple">
-        <div class="aq-help-detail-title">Mistake journal</div>
-        <div class="aq-help-detail-desc">Every mistake logged by topic — reviewable anytime.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-danger">
-        <div class="aq-help-detail-title">Repair view</div>
-        <div class="aq-help-detail-desc">Prioritises mistakes when weaknesses are concentrated.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-success">
-        <div class="aq-help-detail-title">Growth and Stretch view</div>
-        <div class="aq-help-detail-desc">Shifts to challenge opportunities when mastery is strong.</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="aq-help-step" id="aq-help-step-6">
-    <div class="aq-help-step-meta">
-      <div class="aq-help-step-num">7</div>
-      <span class="aq-help-step-label">Good to know</span>
-    </div>
-    <div class="aq-help-step-body">
-      <div class="aq-help-icon-wrap">
-        <i class="ti ti-bookmark" aria-hidden="true"></i>
-      </div>
-      <div class="aq-help-step-copy">
-        <h3 class="aq-help-step-title">A few small things worth knowing</h3>
-        <p class="aq-help-step-text">These won't block you from starting, but they're useful once you're in a session.</p>
-      </div>
-    </div>
-    <div class="aq-help-detail-grid">
-      <div class="aq-help-detail-card aq-help-detail-primary">
-        <div class="aq-help-detail-title">Confidence prompts are optional</div>
-        <div class="aq-help-detail-desc">Rating your confidence helps the system support you better. You can ignore or hide them.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-primary">
-        <div class="aq-help-detail-title">Sessions can be resumed</div>
-        <div class="aq-help-detail-desc">If you leave mid-session you'll be offered the choice to continue or start fresh next time.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-success">
-        <div class="aq-help-detail-title">Read aloud</div>
-        <div class="aq-help-detail-desc">All explanations can be read aloud via browser text-to-speech. Doesn't affect your score.</div>
-      </div>
-      <div class="aq-help-detail-card aq-help-detail-success">
-        <div class="aq-help-detail-title">Keyboard shortcuts</div>
-        <div class="aq-help-detail-desc">Press A, B, C, or D to answer. Use arrow keys to navigate session review.</div>
-      </div>
-    </div>
-    <div class="aq-help-note aq-help-note-success">
-      You're all set. The system will guide you through anything else as it comes up during your session.
-    </div>
-  </div>
-
-</div>
-
-<div class="aq-help-nav">
-  <button class="aq-btn aq-btn-ghost" id="aq-btn-help-back-bottom" type="button">← Back to Home</button>
-  <div class="aq-help-nav-right">
-    <button class="aq-btn aq-btn-ghost" id="aq-help-btn-prev" type="button">← Back</button>
-    <button class="aq-btn aq-btn-primary" id="aq-help-btn-next" type="button">Next →</button>
-  </div>
-</div>
-    </div>
-  </div>
-
-  <!-- ── COURSE PICKER ──────────────────────────────────────────────── -->
-  <div class="aq-screen aq-hidden" id="aq-screen-course">
-    <div class="aq-panel">
-      <div class="aq-panel-header aq-panel-header-with-action">
-        <div class="aq-panel-header-main">
-          <div class="aq-step-badge" id="aq-course-step-badge">Step 1 of 3</div>
-          <h2 class="aq-panel-title" id="aq-course-title">Choose a course</h2>
-          <p class="aq-panel-sub" id="aq-course-subtitle">Select the course you want to practise.</p>
+        <div>
+          <dt>Which question comes next</dt>
+          <dd>The quiz looks at your level, recent mistakes, the time you took and how sure you were. Then it picks a topic and a difficulty that suit you.</dd>
         </div>
-        <button class="aq-icon-btn aq-hidden" id="aq-btn-course-home" type="button" aria-label="Back to home">
-          <span class="aq-home-glyph" aria-hidden="true">⌂</span>
-        </button>
-      </div>
-      <div class="aq-list" id="aq-course-list">
-        <div class="aq-skeleton"></div>
-        <div class="aq-skeleton"></div>
-      </div>
-      <div class="aq-panel-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-course-back">← Back</button>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-course-continue">Continue →</button>
-      </div>
+        <div>
+          <dt>Practice modes</dt>
+          <dd>Normal practice mixes topics. Weakness review starts with the weakest. Challenge opens when your level is high enough. One is recommended, but you choose.</dd>
+        </div>
+        <div>
+          <dt>Help after an answer</dt>
+          <dd>Ask for step-by-step reasoning, an analogy or a similar question. After repeated mistakes, you can take a guided step: a solved example, then one to try yourself.</dd>
+        </div>
+        <div>
+          <dt>Where questions come from</dt>
+          <dd>AI writes them from your lectures, and a second AI checks new ones. Mistakes are still possible, so ask your instructor if something looks wrong.</dd>
+        </div>
+      </dl>
     </div>
   </div>
 
-  <!-- ── CONTENT PICKER ────────────────────────────────────────────── -->
-  <div class="aq-screen aq-hidden" id="aq-screen-content">
-    <div class="aq-panel">
-      <div class="aq-panel-header aq-panel-header-with-action">
-        <div class="aq-panel-header-main">
-          <div class="aq-step-badge" id="aq-content-step-badge">Step 2 of 3</div>
-          <h2 class="aq-panel-title">What do you want to practise?</h2>
-          <p class="aq-panel-sub">Select one or more lectures. Your quiz will be generated from them.
-          </p>
-        </div>
-        <button class="aq-icon-btn aq-hidden" id="aq-btn-content-home" type="button" aria-label="Back to home">
-          <span class="aq-home-glyph" aria-hidden="true">⌂</span>
-        </button>
-      </div>
-      <div class="aq-filter-bar">
-        <div class="aq-filter-group">
-          <label class="aq-filter-label">Week</label>
-          <select id="aq-filter-week" class="aq-filter-select">
-            <option value="">All weeks</option>
-          </select>
-        </div>
-        <select id="aq-filter-type" class="aq-hidden" aria-hidden="true">
-          <option value="">All types</option>
-        </select>
-        <!-- <div class="aq-filter-group">
-          <label class="aq-filter-label">Type</label>
-          <select id="aq-filter-type" class="aq-filter-select">
-            <option value="">All types</option>
-          </select>
-        </div> -->
-        <div class="aq-filter-group aq-filter-search-group">
-          <label class="aq-filter-label">Search</label>
-          <div class="aq-search-wrap">
-            <svg class="aq-search-icon" width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <circle cx="6.5" cy="6.5" r="4.5" stroke="#9CA3AF" stroke-width="1.5" />
-              <path d="M10 10l3.5 3.5" stroke="#9CA3AF" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-            <input type="text" id="aq-filter-search" class="aq-filter-input" placeholder="Search content…">
-          </div>
-        </div>
-      </div>
-      <div class="aq-content-select-all">
-        <button class="aq-btn-select-all" id="aq-btn-select-all" type="button">Select all</button>
-        <span class="aq-content-selected-count" id="aq-content-selected-count">0 selected</span>
-      </div>
-      <div class="aq-content-list" id="aq-content-list">
-        <div class="aq-skeleton"></div>
-        <div class="aq-skeleton"></div>
-        <div class="aq-skeleton"></div>
-      </div>
-      <div class="aq-panel-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-content-back">← Back</button>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-content-start">Continue →</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="aq-hidden aq-modal-backdrop" id="aq-resume-modal">
-    <div class="aq-modal aq-modal-compact">
-      <div class="aq-modal-header">
-        <div class="aq-modal-header-main">
-          <div class="aq-step-badge">Resume Quiz</div>
-          <h3 class="aq-panel-title">Resume your previous quiz?</h3>
-          <p class="aq-panel-sub" id="aq-resume-subtitle">You have an unfinished quiz in this course.</p>
-        </div>
-      </div>
-      <div class="aq-resume-card">
-        <div class="aq-resume-summary" id="aq-resume-summary">You have an unfinished quiz in this course.</div>
-        <div class="aq-resume-meta" id="aq-resume-meta">—</div>
-      </div>
-      <div class="aq-modal-header-actions aq-resume-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-resume-start-new">Start a New Quiz</button>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-resume-continue">Continue Previous Quiz</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Quiz Modes-->
-
-  <div class="aq-screen aq-hidden" id="aq-screen-mode">
-    <div class="aq-panel aq-mode-panel">
-      <div class="aq-panel-header aq-panel-header-with-action">
-        <div class="aq-panel-header-main">
-          <div class="aq-step-badge" id="aq-mode-step-badge">
-            Step 3 of 3
-            <span class="aq-step-dots">
-              <span class="aq-step-dot aq-step-dot-done"></span>
-              <span class="aq-step-dot aq-step-dot-done"></span>
-              <span class="aq-step-dot aq-step-dot-active"></span>
-            </span>
-          </div>
-          <h2 class="aq-panel-title">Choose your practice mode</h2>
-          <p class="aq-panel-sub">Pick the style of session you want for this attempt.</p>
-        </div>
-        <button class="aq-icon-btn aq-hidden" id="aq-btn-mode-home" type="button" aria-label="Back to home">
-          <span class="aq-home-glyph" aria-hidden="true">⌂</span>
-        </button>
-      </div>
-
-      <div class="aq-mode-grid" id="aq-mode-grid">
-        <button type="button" class="aq-mode-card aq-mode-card-selected" data-mode="normal_practice"
-          aria-describedby="aq-mode-normal-tooltip">
-          <span class="aq-mode-pill aq-mode-pill-primary" id="aq-mode-pill-normal">Balanced</span>
-          <div class="aq-mode-icon">🎯</div>
-          <h3 class="aq-mode-title">Normal Practice</h3>
-          <p class="aq-mode-sub">Best everyday learning flow</p>
-          <p class="aq-mode-desc">
-            Focuses on topics you are most ready to improve next, while still revisiting weak areas
-            and reinforcing stronger ones.
-          </p>
-          <div class="aq-mode-points">
-            <span class="aq-mode-point">Growth frontier</span>
-            <span class="aq-mode-point">Weak check-ins</span>
-            <span class="aq-mode-point">Spaced review</span>
-          </div>
-          <span class="aq-mode-tooltip" id="aq-mode-normal-tooltip" role="tooltip"></span>
-        </button>
-
-        <button type="button" class="aq-mode-card" data-mode="weakness_review"
-          aria-describedby="aq-mode-weakness-tooltip">
-          <span class="aq-mode-pill aq-mode-pill-muted" id="aq-mode-pill-weakness">Repair</span>
-          <div class="aq-mode-icon">🛠️</div>
-          <h3 class="aq-mode-title">Weakness Review</h3>
-          <p class="aq-mode-sub">Repair the shaky parts first</p>
-          <p class="aq-mode-desc">
-            Rotates among your weakest and recent-mistake topics so you can rebuild understanding
-            with more focused support.
-          </p>
-          <div class="aq-mode-points">
-            <span class="aq-mode-point">Weak-topic rotation</span>
-            <span class="aq-mode-point">Recovery-focused</span>
-            <span class="aq-mode-point">More guided</span>
-          </div>
-          <span class="aq-mode-tooltip" id="aq-mode-weakness-tooltip" role="tooltip"></span>
-        </button>
-
-        <button type="button" class="aq-mode-card" data-mode="challenge" aria-describedby="aq-mode-challenge-lock">
-          <span class="aq-mode-pill aq-mode-pill-accent" id="aq-mode-pill-challenge">Available</span>
-          <div class="aq-mode-icon">🚀</div>
-          <h3 class="aq-mode-title">Challenge</h3>
-          <p class="aq-mode-sub">Push your stronger areas further</p>
-          <p class="aq-mode-desc">
-            Leans into your strongest topics and higher-confidence paths to stretch mastery and push
-            difficulty upward.
-          </p>
-          <div class="aq-mode-points">
-            <span class="aq-mode-point">Strong-topic bias</span>
-            <span class="aq-mode-point">Harder path</span>
-            <span class="aq-mode-point">Stretch practice</span>
-          </div>
-          <span class="aq-mode-tooltip" id="aq-mode-challenge-lock" role="tooltip">
-            Challenge unlocks when this selected lecture scope has a stronger foundation.
-          </span>
-        </button>
-      </div>
-
-      <div class="aq-mode-guidance" id="aq-mode-guidance">
-        <div class="aq-mode-guidance-main">
-          <span class="aq-mode-guidance-label" id="aq-mode-guidance-label">Recommended mode</span>
-          <h3 class="aq-mode-guidance-title" id="aq-mode-guidance-title">Normal Practice is the best balanced choice
-          </h3>
-          <p class="aq-mode-guidance-text" id="aq-mode-guidance-text">
-            This selected content has a mix of topics, so balanced adaptive practice is a good starting point.
-          </p>
-        </div>
-        <div class="aq-mode-guidance-signals" id="aq-mode-guidance-signals"></div>
-      </div>
-
-      <div class="aq-panel-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-mode-back">← Back</button>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-mode-start">Start Quiz →</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ── LOADING ────────────────────────────────────────────────────── -->
+  <!-- ── WAITING ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-loading">
-    <div class="aq-loading-wrap">
-      <div class="aq-loader">
-        <div class="aq-loader-ring"></div>
-        <div class="aq-loader-ring aq-loader-ring-2"></div>
-      </div>
-      <p class="aq-loading-msg" id="aq-loading-msg">Preparing your quiz…</p>
+    <div class="aq-quiz aq-wait" role="status">
+      <span class="aq-inline-spinner aq-wait-spinner" aria-hidden="true"></span>
+      <p id="aq-loading-msg">Preparing your quiz…</p>
+      <p class="aq-level-text aq-hidden" id="aq-loading-slow">Still working. The AI can take a little longer when it is busy.</p>
     </div>
   </div>
 
-  <!-- ── DIAGNOSTIC SCREEN ──────────────────────────────────────────── -->
+  <!-- ── STARTING LEVEL: questions ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-diagnostic">
     <div class="aq-quiz">
       <div class="aq-quiz-bar">
@@ -628,6 +165,7 @@
         <div class="aq-quiz-tools">
           <span class="aq-quiz-topic" id="aq-diag-item-label"></span>
           <button type="button" class="aq-text-btn" data-aq-settings aria-expanded="false" aria-controls="aq-settings">Settings</button>
+          <button type="button" class="aq-text-btn" data-aq-home>Leave</button>
         </div>
       </div>
 
@@ -677,25 +215,24 @@
     </div>
   </div>
 
-  <!-- ── DIAGNOSTIC RESULTS SCREEN ─────────────────────────────────── -->
+  <!-- ── STARTING LEVEL: result ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-diagnostic-results">
-    <div class="aq-diagnostic-results-wrap">
-      <div class="aq-diag-badge">Calibration Complete</div>
-      <h2 class="aq-diagnostic-title">Baseline established</h2>
-      <p class="aq-diagnostic-sub">
-        Your baseline is ready. Start the quiz now or return home.
-      </p>
-
-      <div id="aq-diag-results-list" class="aq-diag-results-list"></div>
-
-      <div class="aq-results-actions">
-        <button class="aq-btn aq-btn-primary" id="aq-btn-diag-start">Start Quiz</button>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-diag-home">Back to Home</button>
+    <div class="aq-quiz">
+      <div class="aq-page-head">
+        <div>
+          <h2 class="aq-page-title" id="aq-diag-results-title" tabindex="-1">Your starting level</h2>
+          <p class="aq-page-sub">Practice begins here and adjusts after every answer.</p>
+        </div>
+      </div>
+      <div class="aq-topic-list" id="aq-diag-results-list"></div>
+      <div class="aq-page-actions">
+        <button type="button" class="aq-main-btn" id="aq-btn-diag-start">Start the quiz</button>
+        <button type="button" class="aq-second-btn" data-aq-home>Back to start</button>
       </div>
     </div>
   </div>
 
-  <!-- ── QUESTION ───────────────────────────────────────────────────── -->
+  <!-- ── QUESTION AND ANSWER ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-question">
     <div class="aq-quiz">
       <div class="aq-quiz-bar">
@@ -791,7 +328,7 @@
     </div>
   </div>
 
-  <!-- ── WORKED EXAMPLE ─────────────────────────────────────────────── -->
+  <!-- ── GUIDED STEP: solved example ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-worked-example">
     <div class="aq-quiz">
       <div class="aq-quiz-bar">
@@ -824,310 +361,126 @@
     </div>
   </div>
 
-  <!-- ── RESULTS ────────────────────────────────────────────────────── -->
+  <!-- ── RESULTS ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-results">
-    <div class="aq-results">
-      <div class="aq-results-header">
-        <button class="aq-icon-btn aq-hidden" id="aq-btn-results-home" type="button" aria-label="Back to home">
-          <span class="aq-home-glyph" aria-hidden="true">⌂</span>
-        </button>
+    <div class="aq-quiz">
+      <div class="aq-page-head">
+        <div>
+          <h2 class="aq-page-title" id="aq-results-title" tabindex="-1">Results</h2>
+          <p class="aq-page-sub" id="aq-results-text"></p>
+        </div>
+        <div class="aq-page-links">
+          <button type="button" class="aq-text-btn" id="aq-btn-progress">My progress</button>
+          <button type="button" class="aq-text-btn" data-aq-home>Back to start</button>
+        </div>
       </div>
-      <div class="aq-results-top">
-        <div class="aq-score-ring">
-          <svg viewBox="0 0 120 120" class="aq-ring-svg">
-            <circle cx="60" cy="60" r="52" class="aq-ring-track" />
-            <circle cx="60" cy="60" r="52" class="aq-ring-fill" id="aq-ring-fill" />
-          </svg>
-          <div class="aq-score-center">
-            <span class="aq-score-num" id="aq-score-num">0</span>
-            <span class="aq-score-of" id="aq-score-denom">/ 10</span>
+      <div class="aq-split">
+        <div class="aq-split-main">
+          <h3 class="aq-section-title">Your answers</h3>
+          <div class="aq-rows" id="aq-results-answers"></div>
+        </div>
+        <div class="aq-split-side">
+          <h3 class="aq-section-title">How your level changed</h3>
+          <div class="aq-changes" id="aq-results-changes"></div>
+          <div class="aq-side-end">
+            <button type="button" class="aq-main-btn" id="aq-btn-results-main">Practise again</button>
+            <button type="button" class="aq-second-btn" id="aq-btn-retry">Choose something else</button>
           </div>
         </div>
-        <div class="aq-results-text">
-          <div class="aq-result-emoji" id="aq-result-emoji">🎉</div>
-          <h2 class="aq-results-title">Session Complete!</h2>
-          <p class="aq-results-msg" id="aq-score-msg">Great work!</p>
-        </div>
-      </div>
-
-      <div class="aq-stats-grid aq-stats-grid-4">
-        <div class="aq-stat">
-          <span class="aq-stat-label">Accuracy</span>
-          <span class="aq-stat-val" id="aq-summary-accuracy">—</span>
-        </div>
-        <div class="aq-stat">
-          <span class="aq-stat-label">Avg Response Time</span>
-          <span class="aq-stat-val" id="aq-summary-avg-time">—</span>
-        </div>
-        <div class="aq-stat">
-          <span class="aq-stat-label">Lectures Practised</span>
-          <span class="aq-stat-val" id="aq-summary-lectures">—</span>
-        </div>
-        <div class="aq-stat">
-          <span class="aq-stat-label">Topics Practised</span>
-          <span class="aq-stat-val" id="aq-summary-topics">—</span>
-        </div>
-      </div>
-
-      <div class="aq-results-lecture-summary aq-hidden" id="aq-results-lecture-summary">
-        <h3 class="aq-section-title" id="aq-results-mastery-title">Lecture Mastery Change</h3>
-        <div class="aq-lecture-change-list" id="aq-results-lecture-list"></div>
-      </div>
-
-      <div class="aq-session-insight aq-hidden" id="aq-session-insight">
-        <h3 class="aq-section-title" id="aq-results-insight-title">Session Insight</h3>
-
-        <div class="aq-insight-grid" id="aq-insight-grid">
-          <div class="aq-insight-card" id="aq-insight-card-strongest">
-            <span class="aq-insight-label" id="aq-insight-label-strongest">Best Performed Topic</span>
-            <strong class="aq-insight-value" id="aq-insight-strongest">—</strong>
-          </div>
-
-          <div class="aq-insight-card" id="aq-insight-card-weakest">
-            <span class="aq-insight-label" id="aq-insight-label-weakest">Needs Review</span>
-            <strong class="aq-insight-value" id="aq-insight-weakest">—</strong>
-          </div>
-
-          <div class="aq-insight-card" id="aq-insight-card-avg-time">
-            <span class="aq-insight-label" id="aq-insight-label-avg-time">Avg Response Time</span>
-            <strong class="aq-insight-value" id="aq-insight-avg-time">—</strong>
-          </div>
-        </div>
-
-        <div class="aq-recommendation-card" id="aq-recommendation-card">
-          <!-- <span class="aq-recommendation-label">Recommended next step</span> -->
-          <strong class="aq-recommendation-title" id="aq-recommendation-title">—</strong>
-          <p class="aq-recommendation-text" id="aq-recommendation-text">—</p>
-        </div>
-      </div>
-
-
-
-      <div class="aq-results-follow-up aq-hidden" id="aq-results-follow-up">
-        <p class="aq-follow-up-sub" id="aq-results-follow-up-topic">Focused on: —</p>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-results-follow-up" type="button">Start Follow-up Quiz</button>
-      </div>
-
-      <div class="aq-results-actions">
-        <button class="aq-btn aq-btn-primary" id="aq-btn-progress">View My Progress</button>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-retry">New Session</button>
       </div>
     </div>
   </div>
 
-  <!-- ── DASHBOARD ──────────────────────────────────────────────────── -->
+  <!-- ── MY PROGRESS ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-dashboard">
-    <div class="aq-panel">
-      <div class="aq-panel-header aq-panel-header-with-action">
-        <div class="aq-panel-header-main">
-          <h2 class="aq-panel-title">My Progress</h2>
-          <p class="aq-panel-sub" id="aq-dashboard-course-label">Course: —</p>
+    <div class="aq-quiz">
+      <div class="aq-page-head">
+        <div>
+          <h2 class="aq-page-title" id="aq-dashboard-title" tabindex="-1">My progress</h2>
+          <p class="aq-page-sub" id="aq-dashboard-summary"></p>
         </div>
-        <button class="aq-icon-btn" id="aq-btn-dashboard-home" type="button" aria-label="Back to home">
-          <span class="aq-home-glyph" aria-hidden="true">⌂</span>
-        </button>
+        <div class="aq-page-links"><button type="button" class="aq-text-btn" id="aq-btn-dashboard-back">Back to start</button></div>
       </div>
-
-      <div class="aq-dashboard-top-summary" id="aq-dashboard-top-summary">
-        <div class="aq-dashboard-hero aq-dashboard-perspective-growth" id="aq-dashboard-hero">
-          <div class="aq-dashboard-hero-top">
-            <span class="aq-dashboard-hero-badge" id="aq-dashboard-hero-badge">Growth Mode</span>
-          </div>
-          <div class="aq-dashboard-hero-body">
-            <div class="aq-dashboard-hero-copy">
-              <h3 class="aq-dashboard-hero-title" id="aq-dashboard-hero-title">Your progress is moving in the right
-                direction</h3>
-              <p class="aq-dashboard-hero-text" id="aq-dashboard-hero-text">
-                Recent course activity will appear here with a focused recommendation for what to do next.
-              </p>
-            </div>
-            <div class="aq-dashboard-hero-actions">
-              <button class="aq-btn aq-btn-primary" id="aq-dashboard-hero-primary" type="button">New Session</button>
-              <button class="aq-btn aq-btn-ghost aq-hidden" id="aq-dashboard-hero-secondary" type="button">View Topic
-                Mastery</button>
-            </div>
-          </div>
+      <p class="aq-side-error aq-hidden" id="aq-dashboard-error" role="alert"></p>
+      <div class="aq-banner" id="aq-dashboard-next">
+        <div>
+          <strong id="aq-dashboard-next-title"></strong>
+          <p id="aq-dashboard-next-text"></p>
         </div>
-
-        <div class="aq-dashboard-focus aq-dashboard-perspective-growth" id="aq-dashboard-focus">
-          <div class="aq-dashboard-focus-head">
-            <span class="aq-dashboard-focus-label" id="aq-dashboard-focus-label">Recent progress</span>
-            <div class="aq-dashboard-focus-meta" id="aq-dashboard-focus-meta">Build the next step from this course’s
-              recent signals.</div>
-          </div>
-          <div class="aq-dashboard-focus-body">
-            <h3 class="aq-dashboard-focus-title" id="aq-dashboard-focus-title">Course-level progress overview</h3>
-            <p class="aq-dashboard-focus-text" id="aq-dashboard-focus-text">
-              This view adapts to the currently selected course and updates as recent session and mistake data become
-              available.
-            </p>
-
-          </div>
+        <button type="button" class="aq-banner-btn" id="aq-btn-dashboard-next"></button>
+      </div>
+      <div class="aq-columns" id="aq-dashboard-body">
+        <section aria-labelledby="aq-topics-title">
+          <h3 class="aq-section-title" id="aq-topics-title">Topics, lowest first</h3>
+          <div class="aq-topic-list" id="aq-dashboard-topics"></div>
+          <button type="button" class="aq-text-btn aq-text-btn-underlined aq-hidden" id="aq-btn-all-topics"></button>
+        </section>
+        <div class="aq-column-stack">
+          <section aria-labelledby="aq-mistakes-title">
+            <h3 class="aq-section-title" id="aq-mistakes-title">Mistakes to review</h3>
+            <div class="aq-rows" id="aq-dashboard-mistakes"></div>
+            <button type="button" class="aq-text-btn aq-text-btn-underlined aq-hidden" id="aq-btn-all-mistakes"></button>
+          </section>
+          <section aria-labelledby="aq-recent-title">
+            <h3 class="aq-section-title" id="aq-recent-title">Recent sessions</h3>
+            <div id="aq-dashboard-sessions"></div>
+            <button type="button" class="aq-text-btn aq-text-btn-underlined" id="aq-btn-view-all-sessions">See all sessions</button>
+          </section>
         </div>
-      </div>
-
-      <div class="aq-dashboard-no-progress aq-hidden" id="aq-dashboard-no-progress">
-        <h3 class="aq-dashboard-no-progress-title">No quiz progress yet</h3>
-        <p class="aq-dashboard-no-progress-text">
-          Start a quiz in this course to unlock adaptive progress insights, topic mastery, mistake patterns, and
-          personalized next steps.
-        </p>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-dashboard-empty-start" type="button">Start a quiz</button>
-      </div>
-
-      <div class="aq-stats-grid aq-stats-grid-4">
-        <div class="aq-stat">
-          <span class="aq-stat-label">Sessions</span>
-          <span class="aq-stat-val" id="aq-dash-sessions">0</span>
-        </div>
-        <div class="aq-stat">
-          <span class="aq-stat-label">Answers</span>
-          <span class="aq-stat-val" id="aq-dash-total-answers">0</span>
-        </div>
-        <div class="aq-stat">
-          <span class="aq-stat-label">Overall Accuracy</span>
-          <span class="aq-stat-val aq-stat-val-sm" id="aq-dash-overall-accuracy">—</span>
-        </div>
-        <div class="aq-stat">
-          <span class="aq-stat-label">Avg Response Time</span>
-          <span class="aq-stat-val aq-stat-val-sm" id="aq-dash-avg-time">—</span>
-        </div>
-      </div>
-
-      <div class="aq-mastery-section" id="aq-dashboard-section-topic-mastery">
-        <h3 class="aq-section-title">Topic Mastery</h3>
-        <p class="aq-empty-state aq-hidden" id="aq-dashboard-empty">
-          No progress yet — start your first quiz session to see mastery data here.
-        </p>
-        <div id="aq-dashboard-topics"></div>
-      </div>
-
-      <div class="aq-mistake-journal-section" id="aq-dashboard-section-mistake-journal">
-        <h3 class="aq-section-title">Mistake Journal</h3>
-        <p class="aq-empty-state aq-hidden" id="aq-mistake-journal-empty">
-          No mistakes logged yet — complete quiz sessions to build your journal.
-        </p>
-        <div id="aq-mistake-journal-groups"></div>
-      </div>
-
-      <div class="aq-session-history-section" id="aq-dashboard-section-session-history">
-        <h3 class="aq-section-title">Latest Session</h3>
-        <p class="aq-empty-state aq-hidden" id="aq-session-history-empty">
-          Finish a quiz session to see recent results, topic insights, and recommendations here.
-        </p>
-        <div id="aq-session-history-list"></div>
-      </div>
-
-      <div class="aq-panel-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-back-results">← Back</button>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-view-all-sessions">View All Sessions</button>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-dashboard-retry">New Session</button>
       </div>
     </div>
   </div>
 
+  <!-- ── PAST SESSIONS ── -->
   <div class="aq-screen aq-hidden" id="aq-screen-history">
-    <div class="aq-panel">
-      <div class="aq-panel-header aq-panel-header-with-action">
-        <div class="aq-panel-header-main">
-          <div class="aq-step-badge">History</div>
-          <h2 class="aq-panel-title">Session History</h2>
-          <p class="aq-panel-sub" id="aq-history-course-label">Course: —</p>
+    <div class="aq-quiz">
+      <div class="aq-page-head">
+        <div>
+          <h2 class="aq-page-title" id="aq-history-title" tabindex="-1">Past sessions</h2>
+          <p class="aq-page-sub" id="aq-history-summary"></p>
         </div>
-        <button class="aq-icon-btn" id="aq-btn-history-home" type="button" aria-label="Back to home">
-          <span class="aq-home-glyph" aria-hidden="true">⌂</span>
-        </button>
+        <div class="aq-page-links"><button type="button" class="aq-text-btn" id="aq-btn-history-back">Back to start</button></div>
       </div>
-
-      <div class="aq-history-pager" id="aq-history-pager-wrap">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-history-prev">← Previous</button>
-        <span class="aq-history-page-info" id="aq-history-page-info">Page 1 of 1</span>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-history-next">Next →</button>
-      </div>
-
-      <p class="aq-empty-state aq-hidden" id="aq-history-empty">
-        No completed sessions yet for this course.
-      </p>
-
-      <div id="aq-history-list" class="aq-session-history-list"></div>
-
-      <div class="aq-history-pager aq-history-pager-bottom" id="aq-history-pager-wrap-bottom">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-history-prev-bottom">← Previous</button>
-        <span class="aq-history-page-info" id="aq-history-page-info-bottom">Page 1 of 1</span>
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-history-next-bottom">Next →</button>
-      </div>
-
-      <div class="aq-panel-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-history-back">← Back to Dashboard</button>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-history-retry">New Session</button>
-      </div>
+      <p class="aq-side-error aq-hidden" id="aq-history-error" role="alert"></p>
+      <div class="aq-rows" id="aq-history-list"></div>
+      <button type="button" class="aq-second-btn aq-hidden" id="aq-btn-history-more">Show older sessions</button>
     </div>
   </div>
 
-  <div class="aq-hidden aq-modal-backdrop" id="aq-review-modal">
-    <div class="aq-modal">
-      <div class="aq-modal-header">
-        <div class="aq-modal-header-main">
-          <div class="aq-step-badge" id="aq-review-badge">Session Review</div>
-          <h3 class="aq-panel-title" id="aq-review-session-title">Session Review</h3>
-          <p class="aq-panel-sub" id="aq-review-session-sub">—</p>
+  <!-- ── REVIEW: past questions, one at a time ── -->
+  <div class="aq-screen aq-hidden" id="aq-screen-review">
+    <div class="aq-quiz">
+      <div class="aq-quiz-bar">
+        <div class="aq-quiz-place">
+          <span class="aq-quiz-count" id="aq-review-counter">Question 1 of 1</span>
+          <span class="aq-quiz-steps" id="aq-review-steps" aria-hidden="true"></span>
         </div>
-
-        <div class="aq-modal-header-actions">
-          <button class="aq-btn aq-btn-ghost aq-btn-review-nav" id="aq-btn-review-prev">←</button>
-          <span class="aq-review-nav-counter" id="aq-review-nav-counter">1 / 10</span>
-          <button class="aq-btn aq-btn-ghost aq-btn-review-nav" id="aq-btn-review-next">→</button>
-          <button class="aq-btn aq-btn-ghost" id="aq-btn-review-close">Close</button>
+        <div class="aq-quiz-tools"><button type="button" class="aq-text-btn" id="aq-btn-review-close">Close review</button></div>
+      </div>
+      <div class="aq-split">
+        <div class="aq-split-main">
+          <p class="aq-quiz-topic" id="aq-review-topic">Topic</p>
+          <h2 class="aq-quiz-question" id="aq-review-question-text" tabindex="-1">—</h2>
+          <div class="aq-options" id="aq-review-options"></div>
         </div>
-      </div>
-
-      <div class="aq-q-meta">
-        <span class="aq-tag aq-tag-topic" id="aq-review-topic">Topic</span>
-        <span class="aq-q-counter" id="aq-review-counter">1 / 10</span>
-        <span class="aq-tag aq-tag-diff" id="aq-review-difficulty">Medium</span>
-      </div>
-
-      <div class="aq-q-card aq-review-card">
-        <p class="aq-q-text" id="aq-review-question-text">Question text</p>
-
-        <div class="aq-options" id="aq-review-options"></div>
-
-        <div class="aq-feedback" style="display:block; margin-top:18px; padding-top:18px;">
-          <div class="aq-feedback-banner" id="aq-review-banner">
-            <span class="aq-feedback-icon" id="aq-review-icon">✓</span>
-            <span class="aq-feedback-label" id="aq-review-label">Correct</span>
-          </div>
-
-          <div class="aq-session-question-meta" style="margin-bottom:12px;">
-            <span class="aq-session-meta-chip" id="aq-review-time-chip">Time: —</span>
-            <span class="aq-session-meta-chip aq-hidden" id="aq-review-confidence-chip">Confidence: —</span>
-            <!-- <span class="aq-session-meta-chip aq-hidden" id="aq-review-source-chip">Session</span> -->
-            <span class="aq-session-meta-chip aq-hidden" id="aq-review-date-chip">Logged: —</span>
-            <span class="aq-session-meta-chip aq-hidden" id="aq-review-recovery-chip">Recovery step</span>
-          </div>
-
-          <div class="aq-review-recovery-meta aq-hidden" id="aq-review-recovery-meta">
-            <div class="aq-review-recovery-row">
-              <span class="aq-review-recovery-key">Triggered by</span>
-              <span class="aq-review-recovery-value" id="aq-review-recovery-trigger">—</span>
+        <div class="aq-split-side">
+          <div class="aq-verdict" id="aq-review-verdict">
+            <div class="aq-verdict-head">
+            <svg class="aq-verdict-icon aq-verdict-right" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5l5.5 5.5L20 7"></path></svg>
+            <svg class="aq-verdict-icon aq-verdict-wrong" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              <h3 class="aq-verdict-title" id="aq-review-label">Correct</h3>
             </div>
-            <div class="aq-review-recovery-row">
-              <span class="aq-review-recovery-key">Topic</span>
-              <span class="aq-review-recovery-value" id="aq-review-recovery-topic">—</span>
-            </div>
-            <div class="aq-review-recovery-row">
-              <span class="aq-review-recovery-key">Outcome</span>
-              <span class="aq-review-recovery-value" id="aq-review-recovery-outcome">—</span>
-            </div>
+            <p id="aq-review-explanation"></p>
           </div>
-
-          <div class="aq-review-explanation-wrap">
-            <span class="aq-review-explanation-title">Explanation</span>
-            <div class="aq-session-explanation" id="aq-review-explanation">Explanation</div>
+          <dl class="aq-facts" id="aq-review-facts"></dl>
+          <div class="aq-side-end">
+            <div class="aq-next-main">
+              <button type="button" class="aq-second-btn" id="aq-btn-review-prev">Previous</button>
+              <button type="button" class="aq-main-btn" id="aq-btn-review-next">Next</button>
+            </div>
           </div>
         </div>
       </div>
     </div>
   </div>
-
 </div>

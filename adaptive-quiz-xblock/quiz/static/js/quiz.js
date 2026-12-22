@@ -26,7 +26,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   var SHORT_READING_SLIP_THRESHOLD_MS = 6 * 1000;
 
   var MAX_Q = initArgs.max_questions || 10;
-  var settings = initArgs.settings || { answer_mode: 'check', ask_confidence: true };
+  var settings = initArgs.settings || { answer_mode: 'check', ask_confidence: true, appearance: 'auto' };
   var DISPLAY_NAME = initArgs.display_name || 'GUC StudyPath';
 
   var urlStart = runtime.handlerUrl(element, 'start_session');
@@ -66,13 +66,9 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     lastDifficulty: 3,
     maxQuestionsCurrent: initArgs.max_questions || 10,
     dashboardOrigin: 'start',
-    dashboardModel: null,
-    dashboardLoadToken: 0,
-    historyOrigin: 'dashboard',
+    historyOrigin: 'start',
     historySessions: [],
-    sessionReviewCache: {},
-    historyPage: 0,
-    historyPageSize: 3,
+    historyShown: 0,
     explainSimplerPending: false,
     stepByStepExplanationPending: false,
     conceptBridgePending: false,
@@ -84,36 +80,9 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     selectedConfidence: null,
     chosenKey: null,
     chosenAt: null,
-    resumePromptSession: null,
-    resumeActionPending: false,
-    singleCourseFlow: false,
-    challengeReadiness: {
-      ready: false,
-      loading: false,
-      message: 'Unlocks when this lecture has a stronger foundation.',
-      avgMastery: null,
-      scopedTopicCount: 0
-    },
-    modeTouchedByUser: false,
-    modeFraming: null,
-    diagnosticRequired: {
-      required: false,
-      reason: '',
-      affectedCount: 0,
-      selectedCount: 0
-    },
     workedExamplePrimer: null,
     readingExplanation: false,
     explanationUtterance: null
-  };
-
-  var reviewState = {
-    items: [],
-    questionIndex: 0,
-    mode: 'session',
-    badge: 'Session Review',
-    title: 'Session Review',
-    subtitle: '—'
   };
 
   var diagState = {
@@ -218,41 +187,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     updateReadAloudButtonState();
   }
 
-  var SCREENS = ['start', 'help', 'loading', 'question', 'worked-example', 'results', 'dashboard', 'history', 'course', 'content', 'mode', 'diagnostic', 'diagnostic-results'];
-
-  var COURSE_PICKER_COPY = {
-    quiz: {
-      step: 'Step 1 of 3',
-      title: 'Choose a course',
-      subtitle: 'Select the course you want to practise.'
-    },
-    progress: {
-      step: '',
-      title: 'Choose a course',
-      subtitle: 'Select the course whose progress you want to view.'
-    },
-    history: {
-      step: '',
-      title: 'Choose a course',
-      subtitle: 'Select the course whose session history you want to view.'
-    }
-  };
-
-  function updateHomeButtonVisibility(screenName) {
-    var visibilityByButton = {
-      '#aq-btn-results-home': screenName === 'results',
-      '#aq-btn-course-home': screenName === 'course',
-      '#aq-btn-content-home': screenName === 'content',
-      '#aq-btn-mode-home': screenName === 'mode',
-      '#aq-btn-dashboard-home': screenName === 'dashboard',
-      '#aq-btn-history-home': screenName === 'history'
-    };
-
-    Object.keys(visibilityByButton).forEach(function (sel) {
-      var btn = $(sel);
-      if (btn) btn.classList.toggle('aq-hidden', !visibilityByButton[sel]);
-    });
-  }
+  var SCREENS = ['start', 'help', 'loading', 'diagnostic', 'diagnostic-results', 'question', 'worked-example', 'results', 'dashboard', 'history', 'review'];
 
   function showScreen(name) {
     if (name !== 'question' && state.readingExplanation) {
@@ -263,7 +198,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       var el = element.querySelector('#aq-screen-' + s);
       if (el) el.classList.toggle('aq-hidden', s !== name);
     });
-    updateHomeButtonVisibility(name);
+    window.clearTimeout(state.slowTimer);
   }
 
   // Moves the keyboard and the screen reader to new content, and scrolls to it if needed.
@@ -289,9 +224,16 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     if (!form) return;
     form.elements.answer_mode.value = settings.answer_mode;
     form.elements.ask_confidence.checked = settings.ask_confidence;
+    form.elements.appearance.value = settings.appearance;
     showMessage('#aq-settings-status', '');
     form.classList.remove('aq-hidden');
-    settingsButtons().forEach(function (btn) { btn.setAttribute('aria-expanded', 'true'); });
+    settingsButtons().forEach(function (btn) {
+      btn.setAttribute('aria-expanded', 'true');
+      // Headers differ in height, so the panel opens right under the visible button.
+      if (btn.offsetParent) {
+        form.style.top = Math.round(btn.getBoundingClientRect().bottom - $('#aq-root').getBoundingClientRect().top + 6) + 'px';
+      }
+    });
     focusOn('#aq-settings-title');
   }
 
@@ -309,8 +251,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     var form = $('#aq-settings');
     settings = {
       answer_mode: form.elements.answer_mode.value,
-      ask_confidence: form.elements.ask_confidence.checked
+      ask_confidence: form.elements.ask_confidence.checked,
+      appearance: form.elements.appearance.value
     };
+    applyAppearance();
     if (!settings.ask_confidence) state.selectedConfidence = null;
     renderAsk();
     renderDiagnosticAsk();
@@ -343,25 +287,33 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     return index;
   }
 
-  function levelLineHtml(now, before) {
+  function levelBarHtml(now, before) {
     var current = levelIndex(now);
     function percent(value) { return Math.max(0, Math.min(100, value)) + '%'; }
     var zones = '';
-    var names = '';
     LEVELS.forEach(function (level, i) {
       var end = i + 1 < LEVELS.length ? LEVELS[i + 1].startsAt : 100;
       var width = ' style="width:' + (end - level.startsAt) + '%"';
-      var isNamed = i === current || i === current + 1 || i === LEVELS.length - 1;
       zones += '<span' + width + (i === current ? ' class="is-current"' : '') + '></span>';
-      names += '<span' + width + (i === current ? ' class="is-current"' : '') + '>' + (isNamed ? level.name : '') + '</span>';
     });
     var change = typeof before === 'number' && before !== now
       ? '<span class="aq-level-moved ' + (now > before ? 'is-up' : 'is-down') + '" style="left:' +
         percent(Math.min(now, before)) + ';width:' + percent(Math.abs(now - before)) + '"></span>'
       : '';
     return '<div class="aq-level-zones">' + zones + '</div>' + change +
-      '<span class="aq-level-mark" style="left:' + percent(now) + '"></span>' +
-      '<div class="aq-level-names">' + names + '</div>';
+      '<span class="aq-level-mark" style="left:' + percent(now) + '"></span>';
+  }
+
+  // The bar with the names of this level, the next one and the last one.
+  function levelLineHtml(now, before) {
+    var current = levelIndex(now);
+    var names = LEVELS.map(function (level, i) {
+      var end = i + 1 < LEVELS.length ? LEVELS[i + 1].startsAt : 100;
+      var isNamed = i === current || i === current + 1 || i === LEVELS.length - 1;
+      return '<span style="width:' + (end - level.startsAt) + '%"' + (i === current ? ' class="is-current"' : '') + '>' +
+        (isNamed ? level.name : '') + '</span>';
+    }).join('');
+    return levelBarHtml(now, before) + '<div class="aq-level-names">' + names + '</div>';
   }
 
   function nextLevelText(pct) {
@@ -496,367 +448,353 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     btn.classList.toggle('aq-hidden', settings.answer_mode === 'instant' && !chosenKey);
   }
 
-  function setLoading(msg) {
+  function setLoading(message) {
     showScreen('loading');
-    var msgEl = $('#aq-loading-msg');
-    if (msgEl) msgEl.textContent = msg || 'Loading…';
+    $('#aq-loading-msg').textContent = message || 'Loading…';
+    $('#aq-loading-slow').classList.add('aq-hidden');
+    state.slowTimer = window.setTimeout(function () { $('#aq-loading-slow').classList.remove('aq-hidden'); }, 10000);
   }
 
-  var DIFF_LABEL = {
-    1: 'Very Easy',
-    2: 'Easy',
-    3: 'Medium',
-    4: 'Hard',
-    5: 'Very Hard'
-  };
-
-  var DIFF_CLASS = {
-    1: 'diff-very-easy',
-    2: 'diff-easy',
-    3: 'diff-medium',
-    4: 'diff-hard',
-    5: 'diff-very-hard'
-  };
-
-  // ── Pill selector ──────────────────────────────────────────────────
-  var pillSelector = $('#aq-pill-selector');
-  if (pillSelector) {
-    var pills = pillSelector.querySelectorAll('.aq-pill');
-    pills.forEach(function (pill) {
-      pill.addEventListener('click', function () {
-        pills.forEach(function (p) { p.classList.remove('aq-pill-active'); });
-        pill.classList.add('aq-pill-active');
-        var input = $('#aq-question-count');
-        if (input) input.value = pill.getAttribute('data-value');
+  // ── Talking to the server ──────────────────────────────────────────
+  // Resolves with the reply, or with null when the call failed, so callers handle one case.
+  function post(url, payload, timeout) {
+    return new Promise(function (resolve) {
+      jQuery.ajax({
+        type: 'POST', url: url,
+        data: JSON.stringify(payload || {}), contentType: 'application/json',
+        timeout: timeout || 0,
+        success: function (data) { resolve(data && data.success !== false ? data : null); },
+        error: function () { resolve(null); }
       });
     });
   }
 
-  // ── Course picker ──────────────────────────────────────────────────
-  var selectedCourseId = '';
+  // ── Colours ────────────────────────────────────────────────────────
+  // Open edX's Indigo theme marks a dark page with this class (and this cookie).
+  function pageIsDark() {
+    return document.body.classList.contains('indigo-dark-theme') ||
+      document.documentElement.getAttribute('data-paragon-theme-variant') === 'dark' ||
+      /(^|; )indigo-toggle-dark=dark/.test(document.cookie);
+  }
+
+  function applyAppearance() {
+    var isDark = settings.appearance === 'dark' || (settings.appearance !== 'light' && pageIsDark());
+    $('#aq-root').setAttribute('data-theme', isDark ? 'dark' : 'light');
+  }
+
+  // ── Small building blocks ──────────────────────────────────────────
+  function count(number, singular, plural) {
+    return number + ' ' + (number === 1 ? singular : plural || singular + 's');
+  }
+
+  function percentText(value) {
+    return Math.round((Number(value) || 0) * 100) + '%';
+  }
+
+  function dateText(isoString, withTime) {
+    var date = isoString ? new Date(isoString) : null;
+    if (!date || isNaN(date)) return '';
+    return date.toLocaleString([], withTime
+      ? { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }
+      : { day: 'numeric', month: 'short' });
+  }
+
+  function resultIcon(isCorrect) {
+    return '<svg class="aq-row-icon ' + (isCorrect ? 'is-correct' : 'is-wrong') + '" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="' + (isCorrect ? 'M4 12.5l5.5 5.5L20 7' : 'M6 6l12 12M18 6L6 18') + '"></path></svg>';
+  }
+
+  // A topic with its level line. With "before", the line also shows the change.
+  function topicRowHtml(topic, now, before, note) {
+    var change = typeof before === 'number' ? now - before : 0;
+    return '<div class="aq-topic">' +
+      '<div class="aq-topic-name"><strong>' + escapeHtml(topic) + '</strong>' +
+      (note ? '<span>' + escapeHtml(note) + '</span>' : '') + '</div>' +
+      '<div class="aq-level-bar" aria-hidden="true">' + levelBarHtml(now, before) + '</div>' +
+      '<div class="aq-topic-value"><strong>' + now + '%</strong>' +
+      (change ? ' <strong class="' + (change > 0 ? 'is-up' : 'is-down') + '">' + (change > 0 ? '+' : '−') + Math.abs(change) + '%</strong>' : '') +
+      '</div></div>';
+  }
+
+  // Shows the first few and leaves the rest behind one button.
+  function renderWithMore(listSel, moreSel, items, limit, moreLabel, toElement) {
+    var list = $(listSel);
+    var more = $(moreSel);
+    function render(visible) {
+      list.innerHTML = '';
+      visible.forEach(function (item) { list.appendChild(toElement(item)); });
+    }
+    render(items.slice(0, limit));
+    more.classList.toggle('aq-hidden', items.length <= limit);
+    more.textContent = moreLabel;
+    more.onclick = function () {
+      render(items);
+      more.classList.add('aq-hidden');
+      var next = list.children[limit];
+      var target = next && (next.matches('button') ? next : next.querySelector('button'));
+      if (target) target.focus();
+    };
+  }
+
+  function elementFrom(html) {
+    var holder = document.createElement('div');
+    holder.innerHTML = html;
+    return holder.firstElementChild;
+  }
+
+  // ── Start screen ───────────────────────────────────────────────────
+  var selectedCourseId = initArgs.course_id || '';
   var selectedCourseName = '';
   var selectedContentIds = [];
-  var pickerMode = 'quiz';
   var allContentItems = [];
   var selectedMode = 'normal_practice';
+  var startState = { courses: null, progress: null, resumable: null, modeTouched: false, loads: 0 };
   var CHALLENGE_READY_AVG_MASTERY = 0.70;
   var CHALLENGE_PROFICIENT_MASTERY = 0.65;
 
-  function configureCoursePickerForMode() {
-    var modeConfig = COURSE_PICKER_COPY[pickerMode] || COURSE_PICKER_COPY.quiz;
-    var stepBadge = $('#aq-course-step-badge');
-    var titleEl = $('#aq-course-title');
-    var subtitleEl = $('#aq-course-subtitle');
-
-    if (stepBadge) {
-      stepBadge.textContent = modeConfig.step;
-      stepBadge.classList.toggle('aq-hidden', !modeConfig.step);
-    }
-    if (titleEl) titleEl.textContent = modeConfig.title;
-    if (subtitleEl) subtitleEl.textContent = modeConfig.subtitle;
-  }
-
   function goHome() {
-    closeResumePrompt();
-    pickerMode = 'quiz';
-    state.singleCourseFlow = false;
     showScreen('start');
+    focusOn('#aq-start-title');
+    loadStart();
   }
 
-  function shouldSkipCoursePicker(courses) {
-    return Array.isArray(courses) && courses.length === 1;
+  // Back to the start with an explanation, when something could not be opened.
+  function goHomeWithError(message) {
+    showScreen('start');
+    showMessage('#aq-start-error', message);
+    focusOn('#aq-start-title');
+    if (!allContentItems.length) loadStart(true);
   }
 
-  function selectOnlyCourseAndContinue(course) {
-    selectedCourseId = course.course_id;
-    selectedCourseName = course.course_name || course.course_id;
-    state.singleCourseFlow = true;
+  function loadStart(keepError) {
+    if (!keepError) showMessage('#aq-start-error', '');
+    $('#aq-btn-start-retry').classList.add('aq-hidden');
+    $('#aq-start-wait').classList.toggle('aq-hidden', !!allContentItems.length);
 
-    if (pickerMode === 'progress') {
-      loadDashboard('start', selectedCourseId, selectedCourseName);
-    } else if (pickerMode === 'history') {
-      loadFullSessionHistory(selectedCourseId, 'start');
-    } else {
-      checkForResumableSession();
-    }
-  }
-
-  function getSetupStepTotal() {
-    return state.singleCourseFlow ? 2 : 3;
-  }
-
-  function updateSetupStepLabels() {
-    var total = getSetupStepTotal();
-    var contentStep = $('#aq-content-step-badge');
-    var modeStep = $('#aq-mode-step-badge');
-
-    if (contentStep) {
-      contentStep.textContent = state.singleCourseFlow ? 'Step 1 of ' + total : 'Step 2 of ' + total;
-    }
-    if (modeStep) {
-      modeStep.textContent = state.singleCourseFlow ? 'Step 2 of ' + total : 'Step 3 of ' + total;
-    }
-  }
-
-  function loadCoursePicker() {
-    setLoading('Loading available courses…');
-    jQuery.ajax({
-      type: 'POST', url: urlGetCourses,
-      data: JSON.stringify({}), contentType: 'application/json',
-      success: function (data) {
-        if (!data.success || !data.courses || data.courses.length === 0) {
-          state.singleCourseFlow = false;
-          alert('No courses available yet.');
-          showScreen('start');
-          return;
-        }
-        if (shouldSkipCoursePicker(data.courses)) {
-          selectOnlyCourseAndContinue(data.courses[0]);
-          return;
-        }
-        state.singleCourseFlow = false;
-        renderCoursePicker(data.courses);
-      },
-      error: function () { state.singleCourseFlow = false; alert('Could not load courses.'); showScreen('start'); }
-    });
-  }
-
-  function renderCoursePicker(courses) {
-    var list = $('#aq-course-list');
-    var hasSelectedCourse = courses.some(function (course) {
-      return String(course.course_id) === String(selectedCourseId);
-    });
-    if (!list) { showScreen('start'); return; }
-    state.singleCourseFlow = false;
-    configureCoursePickerForMode();
-    list.innerHTML = '';
-    courses.forEach(function (course, index) {
-      var cid = course.course_id;
-      var cname = course.course_name || cid;
-      var shouldCheck = hasSelectedCourse
-        ? String(selectedCourseId) === String(cid)
-        : index === 0;
-      var label = document.createElement('label');
-      label.innerHTML =
-        '<input type="radio" name="aq-course-choice" value="' + cid + '" data-course-name="' + cname + '"' + (shouldCheck ? ' checked' : '') + '>' +
-        '<span><strong>' + cid + '</strong>' +
-        (cname !== cid ? '<span style="color:#6B7280;font-size:.82rem;margin-left:8px;">' + cname + '</span>' : '') +
-        '</span>';
-      list.appendChild(label);
-    });
-    showScreen('course');
-  }
-
-  function closeResumePrompt() {
-    state.resumePromptSession = null;
-    state.resumeActionPending = false;
-    var modal = $('#aq-resume-modal');
-    if (modal) modal.classList.add('aq-hidden');
-    document.body.classList.remove('aq-modal-open');
-    var continueBtn = $('#aq-btn-resume-continue');
-    var startNewBtn = $('#aq-btn-resume-start-new');
-    if (continueBtn) {
-      continueBtn.disabled = false;
-      continueBtn.textContent = 'Continue Previous Quiz';
-    }
-    if (startNewBtn) {
-      startNewBtn.disabled = false;
-      startNewBtn.textContent = 'Start a New Quiz';
-    }
-  }
-
-  function openResumePrompt(session) {
-    var modal = $('#aq-resume-modal');
-    var subtitle = $('#aq-resume-subtitle');
-    var summary = $('#aq-resume-summary');
-    var meta = $('#aq-resume-meta');
-    if (!modal || !subtitle || !summary || !meta) {
-      loadContentPicker(selectedCourseId);
+    if (startState.courses) {
+      loadCourse();
       return;
     }
-
-    state.resumePromptSession = session || null;
-    state.resumeActionPending = false;
-
-    var modeLabel = getLearnerSessionLabel(session || {});
-    var targetQuestions = parseInt((session && session.target_questions) || 0, 10) || 0;
-    var answered = parseInt((session && session.questions_answered) || 0, 10) || 0;
-    var lectureTitles = Array.isArray(session && session.selected_content_titles) && session.selected_content_titles.length
-      ? session.selected_content_titles.join(', ')
-      : 'Selected lecture';
-
-    subtitle.textContent = 'You have an unfinished quiz in this course.';
-    summary.textContent = 'You have an unfinished ' + (targetQuestions || 'ongoing') + '-question ' + modeLabel.toLowerCase() + ' session in this course.';
-    meta.textContent =
-      'Lectures: ' + lectureTitles +
-      ' · Progress: ' + answered + ' / ' + (targetQuestions || answered) + ' completed' +
-      ((session && session.started_at) ? (' · Started: ' + formatDateTime(session.started_at)) : '');
-
-    modal.classList.remove('aq-hidden');
-    document.body.classList.add('aq-modal-open');
-  }
-
-  function continueAfterCourseSelection() {
-    loadContentPicker(selectedCourseId);
-  }
-
-  function checkForResumableSession() {
-    setLoading('Checking for unfinished quiz…');
-    jQuery.ajax({
-      type: 'POST',
-      url: urlGetResumableSession,
-      data: JSON.stringify({ selected_course_id: selectedCourseId }),
-      contentType: 'application/json',
-      success: function (data) {
-        if (data && data.success && data.session) {
-          showScreen(state.singleCourseFlow ? 'start' : 'course');
-          openResumePrompt(data.session);
-          return;
-        }
-        continueAfterCourseSelection();
-      },
-      error: function () {
-        continueAfterCourseSelection();
+    post(urlGetCourses).then(function (data) {
+      var courses = (data && data.courses) || [];
+      if (!courses.length) {
+        showNothingToPractise();
+        return;
       }
+      startState.courses = courses;
+      var isKnown = courses.some(function (course) { return course.course_id === selectedCourseId; });
+      if (!isKnown) selectedCourseId = courses[0].course_id;
+      renderCourseChoice();
+      loadCourse();
     });
   }
 
-  // ── Content picker ─────────────────────────────────────────────────
-  function loadContentPicker(courseId) {
-    setLoading('Loading your course content…');
-    jQuery.ajax({
-      type: 'POST', url: urlGetContent,
-      data: JSON.stringify({ selected_course_id: courseId }),
-      contentType: 'application/json',
-      success: function (data) {
-        if (!data.success || !data.items || data.items.length === 0) {
-          alert('No content found for this course yet.');
-          showScreen(state.singleCourseFlow ? 'start' : 'course');
-          return;
-        }
-        allContentItems = data.items || [];
-        renderContentPicker(allContentItems);
-        var selectAllBtn = $('#aq-btn-select-all');
-var selectedCount = $('#aq-content-selected-count');
-
-function updateSelectAllState() {
-  var checkboxes = element.querySelectorAll('#aq-content-list input[type=checkbox]');
-  var checked = element.querySelectorAll('#aq-content-list input[type=checkbox]:checked');
-  var allChecked = checkboxes.length > 0 && checked.length === checkboxes.length;
-  if (selectAllBtn) selectAllBtn.textContent = allChecked ? 'Deselect all' : 'Select all';
-  if (selectedCount) selectedCount.textContent = checked.length + ' selected';
-
-  var continueBtn = $('#aq-btn-content-start');
-  if (continueBtn) {
-    continueBtn.textContent = checked.length > 0
-      ? 'Continue with ' + checked.length + ' lecture' + (checked.length === 1 ? '' : 's') + ' →'
-      : 'Continue →';
+  function showNothingToPractise() {
+    $('#aq-start-wait').classList.add('aq-hidden');
+    $('#aq-start-form').classList.add('aq-hidden');
+    showMessage('#aq-start-error', 'No lectures could be loaded. Either none were added yet, or the quiz server is not reachable.');
+    $('#aq-btn-start-retry').classList.remove('aq-hidden');
   }
-}
 
-if (selectAllBtn) {
-  selectAllBtn.addEventListener('click', function() {
-    var checkboxes = element.querySelectorAll('#aq-content-list input[type=checkbox]');
-    var checked = element.querySelectorAll('#aq-content-list input[type=checkbox]:checked');
-    var shouldCheck = checked.length !== checkboxes.length;
-    checkboxes.forEach(function(cb) { cb.checked = shouldCheck; });
-    element.querySelectorAll('#aq-content-list label').forEach(function(label) {
-      label.classList.toggle('aq-content-checked', shouldCheck);
+  function renderCourseChoice() {
+    var select = $('#aq-course');
+    select.innerHTML = '';
+    startState.courses.forEach(function (course) {
+      var option = document.createElement('option');
+      option.value = course.course_id;
+      option.textContent = course.course_name || course.course_id;
+      select.appendChild(option);
     });
-    updateSelectAllState();
-  });
-}
-
-element.addEventListener('change', function(e) {
-  if (e.target && e.target.type === 'checkbox' && e.target.closest('#aq-content-list')) {
-    updateSelectAllState();
+    select.value = selectedCourseId;
+    selectedCourseName = select.options[select.selectedIndex].textContent;
+    $('#aq-course-field').classList.toggle('aq-hidden', startState.courses.length < 2);
   }
-});
-        initContentFilters(allContentItems);
-      },
-      error: function () { alert('Could not load course content.'); showScreen(state.singleCourseFlow ? 'start' : 'course'); }
+
+  function changeCourse() {
+    var select = $('#aq-course');
+    selectedCourseId = select.value;
+    selectedCourseName = select.options[select.selectedIndex].textContent;
+    selectedContentIds = [];
+    allContentItems = [];
+    startState.resumable = null;
+    startState.modeTouched = false;
+    $('#aq-start-form').classList.add('aq-hidden');
+    $('#aq-resume').classList.add('aq-hidden');
+    loadStart();
+  }
+
+  function loadCourse() {
+    startState.loads += 1;
+    var load = startState.loads;
+    Promise.all([
+      post(urlProgress, { selected_course_id: selectedCourseId }),
+      post(urlGetResumableSession, { selected_course_id: selectedCourseId })
+    ]).then(function (replies) {
+      if (load !== startState.loads) return;
+      var progress = replies[0];
+      if (!progress || !(progress.content_items || []).length) {
+        showNothingToPractise();
+        return;
+      }
+      startState.progress = progress;
+      startState.resumable = (replies[1] && replies[1].session) || null;
+      allContentItems = progress.content_items;
+      var known = allContentItems.map(function (item) { return String(item.id); });
+      selectedContentIds = selectedContentIds.filter(function (id) { return known.indexOf(String(id)) !== -1; });
+      if (known.length === 1) selectedContentIds = known;
+
+      $('#aq-start-wait').classList.add('aq-hidden');
+      $('#aq-find').classList.toggle('aq-hidden', allContentItems.length <= 6);
+      renderResumeStrip();
+      renderLectures();
+      updateStart();
+      $('#aq-start-form').classList.remove('aq-hidden');
     });
   }
 
-  function renderContentPicker(items) {
+  function renderResumeStrip() {
+    var session = startState.resumable;
+    $('#aq-resume').classList.toggle('aq-hidden', !session);
+    if (!session) return;
+    var titles = (session.selected_content_titles || []).join(', ');
+    $('#aq-resume-text').textContent = getLearnerSessionLabel(session) +
+      ', question ' + ((parseInt(session.questions_answered, 10) || 0) + 1) + ' of ' + (session.target_questions || '?') +
+      (titles ? ' · ' + titles : '');
+  }
+
+  // Average level over the lecture's topics, or null when the learner has none yet.
+  function lectureLevel(item) {
+    var mastery = (startState.progress && startState.progress.topic_mastery) || {};
+    var levels = normalizeTopicList(item.topics)
+      .map(function (topic) { return mastery[topic]; })
+      .filter(function (level) { return typeof level === 'number'; });
+    return levels.length ? Math.round(levels.reduce(function (sum, level) { return sum + level; }, 0) / levels.length * 100) : null;
+  }
+
+  function lectureNote(item) {
+    return (typeof item.week === 'number' ? 'Week ' + item.week + ' · ' : '') + count(normalizeTopicList(item.topics).length, 'topic');
+  }
+
+  function renderLectures() {
+    var search = $('#aq-find-text').value.trim().toLowerCase();
+    var visible = allContentItems.filter(function (item) {
+      return String(item.title || '').toLowerCase().indexOf(search) !== -1;
+    });
     var list = $('#aq-content-list');
-    if (!list) { showScreen('start'); return; }
-    updateSetupStepLabels();
     list.innerHTML = '';
-    if (!items || items.length === 0) {
-list.innerHTML = '<div class="aq-content-empty">No content matches your filters — try adjusting the week or search term.</div>';      showScreen('content');
+    visible.forEach(function (item) {
+      var level = lectureLevel(item);
+      var row = elementFrom(
+        '<label class="aq-pick"><input type="checkbox" name="lecture">' +
+        '<span class="aq-pick-text"><strong>' + escapeHtml(item.title || 'Untitled lecture') + '</strong>' +
+        '<span class="aq-pick-note">' + escapeHtml(lectureNote(item)) + '</span></span>' +
+        '<span class="aq-pick-level">' + (level === null
+          ? '<span class="aq-pick-note">New</span>'
+          : '<span class="aq-visually-hidden">Your level: ' + level + '%</span>' +
+            '<span class="aq-level-bar" aria-hidden="true">' + levelBarHtml(level) + '</span>') +
+        '</span></label>');
+      var box = row.querySelector('input');
+      box.value = item.id;
+      box.checked = selectedContentIds.map(String).indexOf(String(item.id)) !== -1;
+      list.appendChild(row);
+    });
+    $('#aq-content-empty').classList.toggle('aq-hidden', !!visible.length);
+  }
+
+  function changeLectures(event) {
+    var id = event.target.value;
+    selectedContentIds = selectedContentIds.filter(function (known) { return String(known) !== id; });
+    if (event.target.checked) selectedContentIds.push(id);
+    updateStart();
+  }
+
+  function toggleAllLectures() {
+    var areAllSelected = selectedContentIds.length === allContentItems.length;
+    selectedContentIds = areAllSelected ? [] : allContentItems.map(function (item) { return item.id; });
+    renderLectures();
+    updateStart();
+  }
+
+  function selectMode(mode) {
+    selectedMode = mode;
+    element.querySelectorAll('#aq-start-form input[name="mode"]').forEach(function (input) {
+      input.checked = input.value === mode;
+    });
+  }
+
+  function chosenCount() {
+    var input = element.querySelector('#aq-start-form input[name="count"]:checked');
+    return parseInt(input && input.value, 10) || MAX_Q;
+  }
+
+  // Everything on the start screen that depends on which lectures are chosen.
+  function updateStart() {
+    var hasLecture = selectedContentIds.length > 0;
+    var challenge = buildChallengeReadiness(startState.progress);
+    var framing = buildModeFraming(startState.progress, challenge);
+    var isNew = hasLecture && framing.diagnosticRequired.required;
+
+    $('#aq-first-time').classList.toggle('aq-hidden', !isNew);
+    $('#aq-mode-field').classList.toggle('aq-hidden', isNew);
+    $('#aq-first-time-text').textContent = selectedContentIds.length === 1
+      ? 'This lecture is new to you. A few questions find your level, then practice starts.'
+      : 'Some of these lectures are new to you. A few questions find your level, then practice starts.';
+
+    if (!startState.modeTouched || (selectedMode === 'challenge' && !challenge.ready)) {
+      selectMode(framing.recommendedMode || 'normal_practice');
+    }
+    element.querySelectorAll('.aq-pick[data-mode]').forEach(function (pick) {
+      var mode = pick.getAttribute('data-mode');
+      pick.querySelector('.aq-pick-tag').classList.toggle('aq-hidden', !hasLecture || mode !== framing.recommendedMode);
+      if (mode !== 'challenge') return;
+      pick.querySelector('input').disabled = !challenge.ready;
+      pick.classList.toggle('is-off', !challenge.ready);
+      pick.querySelector('.aq-pick-note').textContent = challenge.ready || !hasLecture
+        ? 'Harder questions on your strongest topics.'
+        : challenge.message;
+    });
+
+    $('#aq-btn-select-all').textContent = selectedContentIds.length === allContentItems.length ? 'Clear all' : 'Select all';
+    var startBtn = $('#aq-btn-start');
+    startBtn.disabled = !hasLecture;
+    startBtn.textContent = !hasLecture ? 'Choose a lecture' : isNew ? 'Find my level' : 'Start ' + chosenCount() + ' questions';
+    showMessage('#aq-start-note', hasLecture && startState.resumable ? 'Starting this closes your unfinished session.' : '');
+  }
+
+  function submitStart(event) {
+    event.preventDefault();
+    if (!selectedContentIds.length) return;
+    var ids = selectedContentIds.slice();
+    var mode = $('#aq-mode-field').classList.contains('aq-hidden') ? 'normal_practice' : selectedMode;
+    function start() { startSessionWithIds(ids, selectedCourseId, mode, { questionCount: chosenCount() }); }
+
+    if (!startState.resumable) {
+      start();
       return;
     }
-    items.forEach(function (item) {
-      var label = document.createElement('label');
-      label.innerHTML =
-        '<input type="checkbox" value="' + item.id + '" data-title="' + item.title + '">' +
-        '<span>' +
-        '<strong style="font-size:.9rem;">' + item.title + '</strong>' +
-        '<span class="aq-content-meta"> Week ' + item.week + ' · ' + item.content_type + '</span>' +
-        '</span>';
-      list.appendChild(label);
+    setLoading('Preparing your quiz…');
+    post(urlRetireResumableSession, {
+      selected_course_id: selectedCourseId, session_id: startState.resumable.session_id
+    }).then(function (data) {
+      if (data) start();
+      else goHomeWithError('The unfinished session could not be closed. Please try again.');
     });
-    showScreen('content');
   }
 
-  function initContentFilters(items) {
-    var weekSel = $('#aq-filter-week');
-    var typeSel = $('#aq-filter-type');
-    var searchInp = $('#aq-filter-search');
-    if (!weekSel || !typeSel || !searchInp) return;
-
-    var weeks = Array.from(new Set(items.map(function (i) { return i.week; }))).sort(function (a, b) { return a - b; });
-    weekSel.innerHTML = '<option value="">All weeks</option>';
-    weeks.forEach(function (w) {
-      var o = document.createElement('option');
-      o.value = String(w); o.textContent = 'Week ' + w;
-      weekSel.appendChild(o);
-    });
-
-    var types = Array.from(new Set(items.map(function (i) { return i.content_type; }))).sort();
-    typeSel.innerHTML = '<option value="">All types</option>';
-    types.forEach(function (t) {
-      var o = document.createElement('option');
-      o.value = t; o.textContent = t.charAt(0).toUpperCase() + t.slice(1);
-      typeSel.appendChild(o);
-    });
-
-    weekSel.onchange = typeSel.onchange = searchInp.oninput = applyFilters;
-  }
-
-  function applyFilters() {
-    var week = ($('#aq-filter-week') || {}).value || '';
-    var type = ($('#aq-filter-type') || {}).value || '';
-    var search = (($('#aq-filter-search') || {}).value || '').trim().toLowerCase();
-    var filtered = allContentItems.filter(function (item) {
-      return (!week || String(item.week) === week) &&
-        (!type || item.content_type === type) &&
-        (!search || (item.title || '').toLowerCase().indexOf(search) !== -1);
-    });
-    renderContentPicker(filtered);
-  }
-
-  function setSelectedMode(mode) {
-    if (state.diagnosticRequired && state.diagnosticRequired.required) {
-      return false;
-    }
-    if (mode === 'challenge' && !state.challengeReadiness.ready) {
-      return false;
-    }
-    selectedMode = mode || 'normal_practice';
-
-    element.querySelectorAll('.aq-mode-card').forEach(function (card) {
-      card.classList.toggle('aq-mode-card-selected', card.getAttribute('data-mode') === selectedMode);
-    });
-    renderModeGuidance();
-    return true;
-  }
-
-  function clearSelectedMode() {
-    selectedMode = '';
-    element.querySelectorAll('.aq-mode-card').forEach(function (card) {
-      card.classList.remove('aq-mode-card-selected');
+  function resumeSession() {
+    var session = startState.resumable;
+    if (!session) return;
+    setLoading('Opening your session…');
+    post(urlResumeSession, { selected_course_id: selectedCourseId, session_id: session.session_id }).then(function (data) {
+      if (!data || !data.question) {
+        goHomeWithError('Your session could not be opened just now. It is still saved, so please try again.');
+        return;
+      }
+      selectedMode = data.selected_mode || selectedMode;
+      selectedContentIds = (data.selected_content_ids || []).slice();
+      state.questionsSeenSoFar = data.questions_seen || 0;
+      state.sessionScore = data.session_score || 0;
+      renderQuestion(data);
     });
   }
 
@@ -953,17 +891,6 @@ list.innerHTML = '<div class="aq-content-empty">No content matches your filters 
     };
   }
 
-  function modeDisplayName(mode) {
-    if (mode === 'weakness_review') return 'Weakness Review';
-    if (mode === 'challenge') return 'Challenge';
-    return 'Normal Practice';
-  }
-
-  function formatModeSignalCount(count, singular, plural) {
-    var n = Math.max(parseInt(count, 10) || 0, 0);
-    return n + ' ' + (n === 1 ? singular : plural);
-  }
-
   function getScopedModeSignals(progressData) {
     var topics = getSelectedContentScopeTopics();
     var topicLookup = {};
@@ -1006,10 +933,8 @@ list.innerHTML = '<div class="aq-content-empty">No content matches your filters 
   }
 
   function buildModeFraming(progressData, challengeReadiness) {
-    var readiness = challengeReadiness || state.challengeReadiness || {};
     var signals = getScopedModeSignals(progressData);
     var diagnosticRequired = detectDiagnosticRequiredForSelectedScope(progressData);
-    var topicCount = signals.topics.length;
     var weakTopicCount = signals.weakTopics.length;
     var strongTopicCount = signals.strongTopics.length;
     var hasMastery = !!(progressData && progressData.topic_mastery && Object.keys(progressData.topic_mastery).length);
@@ -1023,239 +948,25 @@ list.innerHTML = '<div class="aq-content-empty">No content matches your filters 
       weakTopicCount > strongTopicCount ||
       repairByAccuracy
     );
-    var challengeReady = !!readiness.ready;
+    var challengeReady = challengeReadiness.ready;
     var challengeRecommended = hasProgress &&
       challengeReady &&
       strongTopicCount >= 2 &&
       weakTopicCount < strongTopicCount &&
       !repairSignal;
     var recommendedMode = 'normal_practice';
-    var reasonCode = 'balanced';
 
     if (diagnosticRequired.required) {
       recommendedMode = '';
-      reasonCode = 'diagnostic_required';
     } else if (repairSignal) {
       recommendedMode = 'weakness_review';
-      reasonCode = 'repair';
     } else if (challengeRecommended) {
       recommendedMode = 'challenge';
-      reasonCode = 'stretch';
     } else if (!hasProgress) {
       recommendedMode = 'normal_practice';
-      reasonCode = 'no_progress';
     }
 
-    var badges = diagnosticRequired.required
-      ? {
-        normal_practice: 'After assessment',
-        weakness_review: 'After assessment',
-        challenge: 'Locked'
-      }
-      : {
-        normal_practice: recommendedMode === 'normal_practice' ? 'Recommended' : (repairSignal ? 'Safe choice' : 'Balanced'),
-        weakness_review: recommendedMode === 'weakness_review' ? 'Recommended' : (weakTopicCount > 0 ? 'Optional support' : 'Repair'),
-        challenge: recommendedMode === 'challenge' ? 'Recommended' : (challengeReady ? 'Available' : 'Locked')
-      };
-
-    var chips = [];
-    if (diagnosticRequired.required) {
-      chips.push('Assessment required');
-      if (topicCount > 0) chips.push(formatModeSignalCount(topicCount, 'selected topic', 'selected topics'));
-      chips.push('Modes unlock after');
-    } else if (topicCount > 0) {
-      chips.push(formatModeSignalCount(topicCount, 'selected topic', 'selected topics'));
-    }
-    if (!diagnosticRequired.required && !hasProgress) {
-      chips.push('No progress yet');
-    } else if (!diagnosticRequired.required) {
-      if (weakTopicCount > 0) chips.push(weakTopicCount + ' need reinforcement');
-      if (strongTopicCount > 0) chips.push(formatModeSignalCount(strongTopicCount, 'strong topic', 'strong topics'));
-    }
-    if (!diagnosticRequired.required && challengeReady) {
-      chips.push('Challenge ready');
-    } else if (!diagnosticRequired.required && !readiness.loading) {
-      chips.push('Challenge locked');
-    }
-
-    return {
-      recommendedMode: recommendedMode,
-      reasonCode: reasonCode,
-      badges: badges,
-      chips: chips.slice(0, 3),
-      diagnosticRequired: diagnosticRequired,
-      challengeTooltip: (readiness && readiness.message) || 'Challenge unlocks when this selected lecture scope has a stronger foundation.',
-      topicCount: topicCount,
-      weakTopicCount: weakTopicCount,
-      strongTopicCount: strongTopicCount,
-      hasProgress: hasProgress,
-      overallAccuracy: overallAccuracy,
-      challengeReady: challengeReady,
-      repairSignal: repairSignal
-    };
-  }
-
-  function getModeGuidanceCopy(mode, framing) {
-    framing = framing || buildModeFraming(null, state.challengeReadiness);
-    if (framing.diagnosticRequired && framing.diagnosticRequired.required) {
-      return {
-        label: 'Quick assessment first',
-        title: 'Start with a short diagnostic for this selection',
-        text: (framing.diagnosticRequired.selectedCount === 1)
-          ? 'This selected lecture needs a quick calibration before practice modes unlock. You will answer a few setup questions first, then continue into personalised practice.'
-          : 'These selected lecture materials need a quick calibration before practice modes unlock. You will answer a few setup questions first, then continue into personalised practice.'
-      };
-    }
-
-    var recommended = framing.recommendedMode || 'normal_practice';
-    var isRecommended = mode === recommended;
-    var recommendedName = modeDisplayName(recommended);
-
-    if (isRecommended) {
-      if (mode === 'weakness_review') {
-        return {
-          label: 'Recommended mode',
-          title: 'Weakness Review fits this selection best',
-          text: 'This selected content includes topics that still need reinforcement, so focused review is a strong starting point.'
-        };
-      }
-      if (mode === 'challenge') {
-        return {
-          label: 'Recommended mode',
-          title: 'Challenge is available for this scope',
-          text: 'This selected scope shows enough mastery for harder practice, so Challenge is available if you want a stretch.'
-        };
-      }
-      return {
-        label: 'Recommended mode',
-        title: 'Normal Practice is the best balanced choice',
-        text: framing.reasonCode === 'no_progress'
-          ? 'There is not enough progress data for this selected content yet, so balanced adaptive practice is a good starting point.'
-          : 'This selected content has a mix of topics, so balanced adaptive practice is a good starting point.'
-      };
-    }
-
-    if (mode === 'normal_practice') {
-      return {
-        label: 'Selected mode',
-        title: 'You can use Normal Practice, but ' + recommendedName + ' may fit better',
-        text: 'Normal Practice keeps the session balanced. The recommendation points to the mode with the clearest signal for this selected scope.'
-      };
-    }
-    if (mode === 'weakness_review') {
-      return {
-        label: 'Selected mode',
-        title: framing.weakTopicCount > 0
-          ? 'You can use Weakness Review for extra support'
-          : 'You can use Weakness Review, but this scope does not show major weak signals',
-        text: 'Focused review is available if you want a steadier pass through the material before returning to broader practice.'
-      };
-    }
-    return {
-      label: 'Selected mode',
-      title: 'Challenge is available, but ' + recommendedName + ' may be steadier for this scope',
-      text: 'Challenge can stretch stronger topics. The recommendation stays with the mode that best matches the current selected-scope signals.'
-    };
-  }
-
-  function renderModePills(framing) {
-    var badges = (framing && framing.badges) || {};
-    [
-      { mode: 'normal_practice', id: '#aq-mode-pill-normal' },
-      { mode: 'weakness_review', id: '#aq-mode-pill-weakness' },
-      { mode: 'challenge', id: '#aq-mode-pill-challenge' }
-    ].forEach(function (item) {
-      var pill = $(item.id);
-      if (!pill) return;
-      var label = badges[item.mode] || '';
-      pill.textContent = label || pill.textContent;
-      pill.classList.toggle('aq-mode-pill-primary', label === 'Recommended');
-      pill.classList.toggle('aq-mode-pill-muted', label !== 'Recommended' && item.mode !== 'challenge');
-      pill.classList.toggle('aq-mode-pill-accent', label !== 'Recommended' && item.mode === 'challenge' && label !== 'Locked');
-      pill.classList.toggle('aq-mode-pill-locked', label === 'Locked');
-    });
-  }
-
-  function updateModeStartButton(framing) {
-    var btn = $('#aq-btn-mode-start');
-    if (!btn) return;
-
-    var diagnosticRequired = !!(framing &&
-      framing.diagnosticRequired &&
-      framing.diagnosticRequired.required);
-    btn.textContent = diagnosticRequired ? 'Start Assessment →' : 'Start Quiz →';
-    btn.disabled = false;
-  }
-
-  function renderModeGuidance() {
-    var guidance = $('#aq-mode-guidance');
-    if (!guidance) return;
-
-    var framing = state.modeFraming || buildModeFraming(null, state.challengeReadiness);
-    var copy = getModeGuidanceCopy(selectedMode, framing);
-    var labelEl = $('#aq-mode-guidance-label');
-    var titleEl = $('#aq-mode-guidance-title');
-    var textEl = $('#aq-mode-guidance-text');
-    var signalsEl = $('#aq-mode-guidance-signals');
-
-    guidance.setAttribute(
-      'data-selected-mode',
-      (framing.diagnosticRequired && framing.diagnosticRequired.required) ? 'diagnostic' : (selectedMode || 'normal_practice')
-    );
-    guidance.setAttribute('data-recommended-mode', framing.recommendedMode || 'normal_practice');
-    if (labelEl) labelEl.textContent = copy.label;
-
-if (titleEl) {
-  titleEl.style.opacity = '0';
-  setTimeout(function() {
-    titleEl.textContent = copy.title;
-    titleEl.style.opacity = '1';
-  }, 100);
-}
-
-if (textEl) {
-  textEl.style.opacity = '0';
-  setTimeout(function() {
-    textEl.textContent = copy.text;
-    textEl.style.opacity = '1';
-  }, 120);
-}
-
-    if (signalsEl) {
-      signalsEl.innerHTML = '';
-      (framing.chips || []).slice(0, 3).forEach(function (chip) {
-        var chipEl = document.createElement('span');
-        chipEl.className = 'aq-mode-guidance-chip';
-        chipEl.textContent = chip;
-        signalsEl.appendChild(chipEl);
-      });
-      signalsEl.classList.toggle('aq-hidden', !signalsEl.children.length);
-    }
-
-    renderModePills(framing);
-    updateModeStartButton(framing);
-  }
-
-  function applyModeFraming(progressData) {
-    state.modeFraming = buildModeFraming(progressData, state.challengeReadiness);
-    state.diagnosticRequired = state.modeFraming.diagnosticRequired || {
-      required: false,
-      reason: '',
-      affectedCount: 0,
-      selectedCount: 0
-    };
-    applyChallengeReadinessUi();
-
-    if (state.diagnosticRequired.required) {
-      clearSelectedMode();
-      renderModeGuidance();
-    } else if (!state.modeTouchedByUser) {
-      setSelectedMode(state.modeFraming.recommendedMode || 'normal_practice');
-    } else if (selectedMode === 'challenge' && !state.challengeReadiness.ready) {
-      setSelectedMode(state.modeFraming.recommendedMode || 'normal_practice');
-    } else {
-      renderModeGuidance();
-    }
+    return { recommendedMode: recommendedMode, diagnosticRequired: diagnosticRequired };
   }
 
   function buildChallengeReadiness(progressData) {
@@ -1280,137 +991,13 @@ if (textEl) {
       ready = avgMastery >= CHALLENGE_READY_AVG_MASTERY && proficientTopicCount >= requiredProficientTopics;
     }
 
-    var topicsNeeded = Math.max(requiredProficientTopics - proficientTopicCount, 0);
-    var selectedLectureCount = Array.isArray(selectedContentIds) ? selectedContentIds.length : 0;
-    var isMultiLectureSelection = selectedLectureCount > 1;
-    var scopeLabel = isMultiLectureSelection ? 'your selected lectures' : 'this lecture';
-    var avgVerb = isMultiLectureSelection ? 'reach' : 'reaches';
-    var topicWord = topicsNeeded === 1 ? 'topic' : 'topics';
-    var avgMasteryTargetPct = Math.round(CHALLENGE_READY_AVG_MASTERY * 100);
-    var topicRequirementMet = topicsNeeded === 0;
-    var avgRequirementMet = avgMastery >= CHALLENGE_READY_AVG_MASTERY;
-    var lockedMessage = 'Unlocks when ' + scopeLabel + ' has a stronger foundation.';
-
-    if (!topicRequirementMet && avgRequirementMet) {
-      lockedMessage = 'Unlocks when ' + scopeLabel + ' have ' + topicsNeeded + ' more ' + topicWord + ' at Proficient level.';
-      if (!isMultiLectureSelection) {
-        lockedMessage = 'Unlocks when ' + scopeLabel + ' has ' + topicsNeeded + ' more ' + topicWord + ' at Proficient level.';
-      }
-    } else if (topicRequirementMet && !avgRequirementMet) {
-      lockedMessage = 'Unlocks when ' + scopeLabel + ' ' + avgVerb + ' ' + avgMasteryTargetPct + '% avg mastery.';
-    } else if (!topicRequirementMet && !avgRequirementMet) {
-      lockedMessage = 'Unlocks when ' + scopeLabel + ' have ' + topicsNeeded + ' more ' + topicWord + ' at Proficient level and ' + avgVerb + ' ' + avgMasteryTargetPct + '% avg mastery.';
-      if (!isMultiLectureSelection) {
-        lockedMessage = 'Unlocks when ' + scopeLabel + ' has ' + topicsNeeded + ' more ' + topicWord + ' at Proficient level and ' + avgVerb + ' ' + avgMasteryTargetPct + '% avg mastery.';
-      }
-    }
-
+    var topicsNeeded = requiredProficientTopics - proficientTopicCount;
     return {
       ready: ready,
-      avgMastery: scopedScores.length ? avgMastery : null,
-      scopedTopicCount: topics.length,
-      proficientTopicCount: proficientTopicCount,
-      requiredProficientTopics: scopedScores.length ? requiredProficientTopics : 0,
-      message: ready
-        ? ''
-        : lockedMessage
+      message: avgMastery < CHALLENGE_READY_AVG_MASTERY
+        ? 'Opens at ' + percentText(CHALLENGE_READY_AVG_MASTERY) + '. Your level here is ' + percentText(avgMastery) + '.'
+        : 'Opens when ' + count(topicsNeeded, 'more topic reaches', 'more topics reach') + ' ' + percentText(CHALLENGE_PROFICIENT_MASTERY) + '.'
     };
-  }
-
-  function applyChallengeReadinessUi() {
-    var framing = state.modeFraming || null;
-    var diagnosticRequired = !!(state.diagnosticRequired && state.diagnosticRequired.required);
-    var readiness = state.challengeReadiness || {};
-    var diagnosticTooltip = 'Practice modes unlock after the quick assessment for this selected lecture scope.';
-    var detailedChallengeTooltip = String(
-      (readiness && readiness.message) ||
-      (framing && framing.challengeTooltip) ||
-      'Challenge unlocks when this selected lecture scope has a stronger foundation.'
-    ).trim();
-
-    [
-      { mode: 'normal_practice', tooltip: '#aq-mode-normal-tooltip' },
-      { mode: 'weakness_review', tooltip: '#aq-mode-weakness-tooltip' },
-      { mode: 'challenge', tooltip: '#aq-mode-challenge-lock' }
-    ].forEach(function (item) {
-      var card = element.querySelector('.aq-mode-card[data-mode="' + item.mode + '"]');
-      var tooltip = $(item.tooltip);
-      if (!card) return;
-
-      var disabled = diagnosticRequired ||
-        (item.mode === 'challenge' && (readiness.loading || !readiness.ready));
-      card.disabled = false;
-      card.setAttribute('aria-disabled', disabled ? 'true' : 'false');
-      card.classList.toggle('aq-mode-card-disabled', disabled);
-      card.classList.toggle('aq-mode-card-diagnostic', diagnosticRequired);
-
-      if (!tooltip) return;
-      if (diagnosticRequired) {
-        tooltip.textContent = diagnosticTooltip;
-      } else if (item.mode === 'challenge') {
-        tooltip.textContent = readiness.loading
-          ? 'Checking challenge readiness for the selected lecture scope.'
-          : (readiness.ready ? '' : detailedChallengeTooltip);
-      } else {
-        tooltip.textContent = '';
-      }
-    });
-
-    if (diagnosticRequired && selectedMode) {
-      clearSelectedMode();
-    } else if (!readiness.ready && selectedMode === 'challenge') {
-      setSelectedMode('normal_practice');
-    }
-  }
-
-  function refreshChallengeReadiness() {
-    state.challengeReadiness = {
-      ready: false,
-      loading: true,
-      message: 'Unlocks when this lecture has a stronger foundation.',
-      avgMastery: null,
-      scopedTopicCount: 0
-    };
-    applyChallengeReadinessUi();
-    applyModeFraming(null);
-
-    jQuery.ajax({
-      type: 'POST',
-      url: urlProgress,
-      data: JSON.stringify({ selected_course_id: selectedCourseId }),
-      contentType: 'application/json',
-      success: function (data) {
-        var progressData = (data && data.success) ? data : null;
-        var readiness = buildChallengeReadiness(progressData);
-        readiness.loading = false;
-        state.challengeReadiness = readiness;
-        applyChallengeReadinessUi();
-        applyModeFraming(progressData);
-      },
-      error: function () {
-        var readiness = buildChallengeReadiness(null);
-        readiness.loading = false;
-        state.challengeReadiness = readiness;
-        applyChallengeReadinessUi();
-        applyModeFraming(null);
-      }
-    });
-  }
-
-  function initModePicker() {
-    var cards = element.querySelectorAll('.aq-mode-card');
-    cards.forEach(function (card) {
-      card.addEventListener('click', function () {
-        if (card.getAttribute('aria-disabled') === 'true' || card.classList.contains('aq-mode-card-disabled')) {
-          return;
-        }
-        state.modeTouchedByUser = true;
-        setSelectedMode(card.getAttribute('data-mode'));
-      });
-    });
-
-    setSelectedMode('normal_practice');
-    applyChallengeReadinessUi();
   }
 
   // ── Question rendering ──────────────────────────────────────────────
@@ -1607,19 +1194,7 @@ if (textEl) {
     var options = (primer && primer.options) || {};
     var correctAnswer = primer && primer.correct_answer;
     var correctKey = correctAnswer && correctAnswer.key ? correctAnswer.key : '';
-    optionsWrap.innerHTML = '';
-    ['A', 'B', 'C', 'D'].forEach(function (key) {
-      if (!options[key]) return;
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'aq-opt ' + (key === correctKey ? 'correct' : 'is-other');
-      btn.disabled = true;
-      btn.innerHTML =
-        '<span class="aq-opt-key">' + key + '</span>' +
-        '<span class="aq-opt-text">' + escapeHtml(options[key]) + '</span>' +
-        '<span class="aq-opt-note">' + (key === correctKey ? 'Correct answer' : '') + '</span>';
-      optionsWrap.appendChild(btn);
-    });
+    renderPastOptions(optionsWrap, options, null, correctKey);
 
     stepsEl.innerHTML = '';
     ((primer && primer.worked_steps) || []).forEach(function (step) {
@@ -1691,8 +1266,7 @@ if (textEl) {
       showMessage('#aq-question-error', message + ' Your progress is saved. Please try again.');
       return;
     }
-    alert(message);
-    showScreen('start');
+    goHomeWithError(message);
   }
 
   function handleOptionClick(key) {
@@ -2553,34 +2127,6 @@ if (textEl) {
     setAdaptiveActionButtonState('concept_bridge', !!isLoading, isLoading ? 'Building bridge…' : null);
   }
 
-  function formatDateTime(isoString) {
-    if (!isoString) return '—';
-    var d = new Date(isoString);
-    return d.toLocaleString([], {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit'
-    });
-  }
-
-  function masteryPct(value) {
-    var numeric = Number(value);
-    if (!isFinite(numeric)) numeric = 0;
-    return Math.round(numeric * 100);
-  }
-
-  function masteryDeltaFromDisplayed(beforePct, afterPct) {
-    return afterPct - beforePct;
-  }
-
-  function formatMasteryDelta(deltaPct) {
-    if (deltaPct > 0) return '+' + deltaPct + '%';
-    if (deltaPct < 0) return deltaPct + '%';
-    return '0%';
-  }
-
   function formatMs(ms) {
     if (!ms || ms <= 0) return '—';
     var seconds = Math.round(ms / 1000);
@@ -2592,8 +2138,8 @@ if (textEl) {
 
   function formatModeLabel(mode) {
     var m = String(mode || '').toLowerCase();
-    if (m === 'normal_practice') return 'Normal Practice';
-    if (m === 'weakness_review') return 'Weakness Review';
+    if (m === 'normal_practice') return 'Normal practice';
+    if (m === 'weakness_review') return 'Weakness review';
     if (m === 'challenge') return 'Challenge';
     if (m === 'auto') return 'Auto';
     return mode || '—';
@@ -2601,14 +2147,6 @@ if (textEl) {
 
   function isFollowUpSession(sessionLike) {
     return String((sessionLike && sessionLike.session_origin) || '').toLowerCase() === 'followup';
-  }
-
-  function getPracticedTopics(sessionLike) {
-    return normalizeTopicList(
-      Array.isArray(sessionLike && sessionLike.practiced_topics)
-        ? sessionLike.practiced_topics
-        : []
-    );
   }
 
   function getRecommendedReviewTopics(sessionLike) {
@@ -2622,54 +2160,6 @@ if (textEl) {
 
     var fallbackTopic = String((sessionLike && sessionLike.recommended_review_topic) || '').trim();
     return fallbackTopic ? [fallbackTopic] : [];
-  }
-
-  function getFollowUpTopicMasterySummaries(sessionLike) {
-    var summaries = Array.isArray(sessionLike && sessionLike.followup_topic_mastery_summaries)
-      ? sessionLike.followup_topic_mastery_summaries
-      : [];
-    if (summaries.length) return summaries;
-
-    var focusedSummary = sessionLike && sessionLike.focused_topic_mastery_summary;
-    if (focusedSummary && String(focusedSummary.topic || '').trim()) {
-      return [focusedSummary];
-    }
-
-    return [];
-  }
-
-  function getFollowUpPracticedTopics(sessionLike) {
-    var explicitTopics = normalizeTopicList(
-      Array.isArray(sessionLike && sessionLike.followup_topics_practised)
-        ? sessionLike.followup_topics_practised
-        : []
-    );
-    if (explicitTopics.length) return explicitTopics.slice(0, 2);
-
-    var summaryTopics = normalizeTopicList(
-      getFollowUpTopicMasterySummaries(sessionLike).map(function (summary) {
-        return summary && summary.topic;
-      })
-    );
-    if (summaryTopics.length) return summaryTopics.slice(0, 2);
-
-    return getPracticedTopics(sessionLike).slice(0, 2);
-  }
-
-  function isSingleTopicFollowUpSession(sessionLike) {
-    if (!isFollowUpSession(sessionLike)) return false;
-
-    var focusedSummary = sessionLike && sessionLike.focused_topic_mastery_summary;
-    if (focusedSummary && String(focusedSummary.topic || '').trim()) return true;
-
-    var topicsPractised = parseInt((sessionLike && sessionLike.topics_practised_count) || 0, 10);
-    if (topicsPractised === 1) return true;
-
-    return getPracticedTopics(sessionLike).length === 1;
-  }
-
-  function isMultiTopicFollowUpSession(sessionLike) {
-    return isFollowUpSession(sessionLike) && getFollowUpPracticedTopics(sessionLike).length > 1;
   }
 
   function formatTopicList(topics) {
@@ -2701,30 +2191,8 @@ if (textEl) {
     return !normalized || normalized === 'untitled content';
   }
 
-  function getFocusedTopicName(sessionLike) {
-    var focusedSummary = sessionLike && sessionLike.focused_topic_mastery_summary;
-    if (focusedSummary && String(focusedSummary.topic || '').trim()) {
-      return String(focusedSummary.topic).trim();
-    }
-
-    var practicedTopics = getPracticedTopics(sessionLike);
-    if (practicedTopics.length === 1) return practicedTopics[0];
-
-    var recommendedTopics = getRecommendedReviewTopics(sessionLike);
-    if (recommendedTopics.length === 1) return recommendedTopics[0];
-
-    var recommendationTopic = String((sessionLike && sessionLike.recommended_review_topic) || '').trim();
-    if (recommendationTopic) return recommendationTopic;
-
-    var strongestTopic = String((sessionLike && sessionLike.strongest_topic_this_session) || '').trim();
-    if (strongestTopic) return strongestTopic;
-
-    var weakestTopic = String((sessionLike && sessionLike.weakest_topic_this_session) || '').trim();
-    return weakestTopic;
-  }
-
   function getLearnerSessionLabel(sessionLike) {
-    if (isFollowUpSession(sessionLike)) return 'Follow-up Quiz';
+    if (isFollowUpSession(sessionLike)) return 'Follow-up practice';
     return formatModeLabel(sessionLike && sessionLike.selected_mode);
   }
 
@@ -2864,50 +2332,6 @@ if (textEl) {
     return getSortedMasteryTopics(progressData, false)[0] || '';
   }
 
-  function formatAccuracyPct(value) {
-    return typeof value === 'number' ? (Math.round(value * 100) + '%') : '';
-  }
-
-  function formatCountLabel(count, singular, plural) {
-    var total = parseInt(count, 10) || 0;
-    return total + ' ' + (total === 1 ? singular : plural);
-  }
-
-  function joinDashboardMeta(parts, fallback) {
-    var filtered = (parts || []).filter(function (part) {
-      return !!String(part || '').trim();
-    });
-    return filtered.length ? filtered.join(' · ') : (fallback || '');
-  }
-
-  function hasMasteryTransition(summary) {
-    if (!summary) return false;
-    return isFinite(Number(summary.mastery_before)) && isFinite(Number(summary.mastery_after));
-  }
-
-  function formatMasteryTransition(summary) {
-    if (!hasMasteryTransition(summary)) return '';
-    var beforePct = masteryPct(summary.mastery_before);
-    var afterPct = masteryPct(summary.mastery_after);
-    return beforePct + '% → ' + afterPct + '%';
-  }
-
-  function buildFollowUpChangeSentence(summary) {
-    if (!hasMasteryTransition(summary)) return '';
-    var topic = String((summary && summary.topic) || 'The followed-up topic').trim();
-    var beforePct = masteryPct(summary.mastery_before);
-    var afterPct = masteryPct(summary.mastery_after);
-    return topic + ' moved from ' + beforePct + '% to ' + afterPct + '% in the latest targeted review.';
-  }
-
-  function isFollowUpLikeSession(sessionLike) {
-    return !!sessionLike && (
-      isFollowUpSession(sessionLike) ||
-      !!sessionLike.focused_topic_mastery_summary ||
-      getFollowUpTopicMasterySummaries(sessionLike).length > 0
-    );
-  }
-
   function getLatestCourseSession(recentSessions) {
     if (!Array.isArray(recentSessions) || recentSessions.length === 0) return null;
 
@@ -2970,54 +2394,6 @@ if (textEl) {
     return totals;
   }
 
-  function formatRatePct(value) {
-    return typeof value === 'number' ? (Math.round(value * 100) + '%') : '';
-  }
-
-  function buildFollowUpOutcome(model) {
-    var latestSession = model && model.latestSession;
-    if (!isFollowUpLikeSession(latestSession)) return null;
-
-    var summary = model.primaryFollowUpSummary;
-    var topicText = model.followUpTopicText || model.focusedTopicName || 'Targeted review';
-    var recommendationText = model.recommendationData.text || '';
-    var title = 'Latest follow-up outcome';
-    var text = '';
-    var meta = '';
-
-    if (summary && String(summary.topic || '').trim()) {
-      title = String(summary.topic).trim();
-    } else if (topicText) {
-      title = topicText;
-    }
-
-    if (summary && hasMasteryTransition(summary)) {
-      text = formatMasteryTransition(summary);
-      meta = recommendationText;
-    } else if (recommendationText) {
-      text = recommendationText;
-    } else if (topicText) {
-      text = topicText + ' shows the latest focused review signal for this course.';
-    } else {
-      text = 'The latest session included a focused follow-up signal.';
-    }
-
-    if (!meta && model.perspective === 'repair') {
-      meta = 'Still needs reinforcement before returning to harder practice.';
-    } else if (!meta && model.perspective === 'stretch') {
-      meta = 'This improvement may support a return to harder practice.';
-    } else if (!meta) {
-      meta = 'Use this result alongside topic mastery and the latest session recommendation.';
-    }
-
-    return {
-      label: 'Latest follow-up outcome',
-      title: title,
-      text: text,
-      meta: meta
-    };
-  }
-
   function chooseDashboardPerspective(model) {
     var hasRepairSignal =
       model.latestRecommendationCode === 'focused_follow_up' ||
@@ -3049,184 +2425,6 @@ if (textEl) {
     return 'growth';
   }
 
-  function buildDashboardHero(model) {
-    var hasTopicMastery = !!(model.progress && model.progress.topic_mastery && Object.keys(model.progress.topic_mastery).length);
-    var hasSessionHistory = model.recentSessionsAvailable && model.recentSessions.length > 0;
-    var primary = null;
-    var secondary = null;
-    var strongTopic = model.strongestTopic;
-    var weakTopic = model.weakestTopic;
-
-    if (model.perspective === 'repair') {
-      primary = { label: 'Review mistake journal', action: { type: 'scroll', sectionId: 'aq-dashboard-section-mistake-journal' } };
-      secondary = hasTopicMastery
-        ? { label: 'Check topic mastery', action: { type: 'scroll', sectionId: 'aq-dashboard-section-topic-mastery' } }
-        : (hasSessionHistory
-          ? { label: 'Review latest sessions', action: { type: 'scroll', sectionId: 'aq-dashboard-section-session-history' } }
-          : null);
-
-      return {
-        badge: 'Repair Focus',
-        title: 'Here is the best next repair step',
-        text: weakTopic
-          ? 'Recent activity in this course shows recurring difficulty around ' + weakTopic + '. Review the mistake patterns first, then confirm the same area in topic mastery.'
-          : 'Recent activity in this course shows recurring difficulty. Review the mistake patterns first, then confirm the same areas in topic mastery.',
-        primary: primary,
-        secondary: secondary
-      };
-    }
-
-    if (model.perspective === 'stretch') {
-      primary = { label: 'Start a new session', action: { type: 'new_session' } };
-      secondary = hasTopicMastery
-        ? { label: 'Review topic mastery', action: { type: 'scroll', sectionId: 'aq-dashboard-section-topic-mastery' } }
-        : (hasSessionHistory
-          ? { label: 'Review latest sessions', action: { type: 'scroll', sectionId: 'aq-dashboard-section-session-history' } }
-          : null);
-
-      return {
-        badge: 'Stretch Potential',
-        title: 'This course is showing strong enough progress for harder practice',
-        text: 'Your recent course performance suggests that stronger practice is becoming appropriate. Challenge mode is still checked per selected lecture scope.',
-        primary: primary,
-        secondary: secondary
-      };
-    }
-
-    primary = { label: 'Start a new session', action: { type: 'new_session' } };
-    secondary = hasTopicMastery
-      ? { label: 'View topic mastery', action: { type: 'scroll', sectionId: 'aq-dashboard-section-topic-mastery' } }
-      : (hasSessionHistory
-        ? { label: 'Review latest sessions', action: { type: 'scroll', sectionId: 'aq-dashboard-section-session-history' } }
-        : null);
-
-    return {
-      badge: 'Growth Mode',
-      title: 'Your progress is moving in the right direction',
-      text: 'Recent sessions in this course show steady development. Keep building momentum and check which topics are improving.',
-      primary: primary,
-      secondary: secondary
-    };
-  }
-
-  function buildDashboardFocusCard(model) {
-    var accuracyText = formatAccuracyPct(model.overallAccuracy);
-    var reviewTarget = model.recommendedReviewTopics[0] || model.weakestTopic;
-    var recentIncorrectRateText = formatRatePct(model.recentIncorrectRate);
-    var repairMeta = joinDashboardMeta([
-      recentIncorrectRateText ? (recentIncorrectRateText + ' recent incorrect rate') : '',
-      model.weakTopics.length
-        ? formatCountLabel(model.weakTopics.length, 'weak topic', 'weak topics')
-        : '',
-      typeof model.recentAnswerCount === 'number' && model.recentAnswerCount > 0
-        ? formatCountLabel(model.recentAnswerCount, 'recent answer', 'recent answers')
-        : ''
-    ], 'Review the weakest areas first.');
-
-    if (model.perspective === 'repair') {
-      return {
-        label: 'Most urgent review area',
-        title: reviewTarget || 'Course review priority',
-        text: reviewTarget
-          ? 'Recent course signals point back to ' + reviewTarget + ' as the clearest repair target. Recent performance suggests this area still needs reinforcement.'
-          : 'Recent course signals show concentrated weakness. Recent performance suggests this course still needs focused repair.',
-        meta: repairMeta
-      };
-    }
-
-    if (model.perspective === 'stretch') {
-      return {
-        label: 'Strongest current area',
-        title: model.strongestTopic || 'Course-level stretch readiness',
-        text: model.strongestTopic
-          ? model.strongestTopic + ' is one of the clearest strength signals in this course. Some other topics may still need development before a specific lecture scope unlocks challenge.'
-          : 'Current course-level signals suggest some areas in this course are ready for more demanding practice.',
-        meta: joinDashboardMeta([
-          model.strongTopics.length
-            ? formatCountLabel(model.strongTopics.length, 'strong topic', 'strong topics')
-            : '',
-          accuracyText ? (accuracyText + ' accuracy') : ''
-        ], 'Review topic mastery for scope-specific readiness. Challenge mode is still checked per selected lecture scope.')
-      };
-    }
-
-    return {
-      label: 'Recent progress',
-      title: model.strongestTopic ? ('Momentum in ' + model.strongestTopic) : 'Course momentum is building',
-      text: model.strongestTopic
-        ? 'Recent sessions suggest ' + model.strongestTopic + ' is becoming more reliable while the course continues to develop.'
-        : 'This course shows healthy progress, but not yet enough evidence for repair or stretch.',
-      meta: joinDashboardMeta([
-        accuracyText ? (accuracyText + ' accuracy') : '',
-        model.strongTopics.length
-          ? formatCountLabel(model.strongTopics.length, 'strong topic', 'strong topics')
-          : ''
-      ], 'Keep building a broader base in this course.')
-    };
-  }
-
-  function buildDashboardModel(progressData, recentSessions, mistakeGroups, sourceStatus) {
-    sourceStatus = sourceStatus || {};
-
-    var progress = progressData || {};
-    var sessions = Array.isArray(recentSessions) ? recentSessions.slice() : [];
-    var groups = Array.isArray(mistakeGroups)
-      ? mistakeGroups.filter(function (group) {
-        return !isPlaceholderLectureTitle(group && group.lecture_title);
-      })
-      : [];
-    var recentSignals = getRecentPerformanceSignals(sessions);
-    var topicSignals = getDashboardTopicSignals(progress);
-    var latestSession = getLatestCourseSession(sessions);
-    var followUpSummaries = latestSession ? getFollowUpTopicMasterySummaries(latestSession) : [];
-    var focusedTopicSummary = latestSession && latestSession.focused_topic_mastery_summary
-      ? latestSession.focused_topic_mastery_summary
-      : null;
-    var recommendationData = latestSession ? getRecommendationData(latestSession) : { code: '', title: '', text: '' };
-    var recommendedReviewTopics = latestSession ? getRecommendedReviewTopics(latestSession) : [];
-    var strongestTopic = getStrongestCourseTopic(progress, topicSignals.strongTopics) ||
-      String((latestSession && latestSession.strongest_topic_this_session) || '').trim();
-    var weakestTopic = getWeakestCourseTopic(progress, topicSignals.weakTopics) ||
-      String((latestSession && latestSession.weakest_topic_this_session) || '').trim();
-    var model = {
-      courseId: String(progress.course_id || selectedCourseId || '').trim(),
-      courseName: selectedCourseName || progress.course_id || '—',
-      progress: progress,
-      hasProgress: !!progress.has_progress,
-      recentSessions: sessions,
-      recentSessionsAvailable: !!sourceStatus.recentSessionsAvailable,
-      mistakeGroups: groups,
-      mistakeJournalAvailable: !!sourceStatus.mistakeJournalAvailable,
-      latestSession: latestSession,
-      overallAccuracy: typeof progress.overall_accuracy === 'number' ? progress.overall_accuracy : null,
-      recentAnswerCount: recentSignals.recentAnswerCount,
-      recentCorrectCount: recentSignals.recentCorrectCount,
-      recentIncorrectCount: recentSignals.recentIncorrectCount,
-      recentIncorrectRate: recentSignals.recentIncorrectRate,
-      weakTopics: topicSignals.weakTopics,
-      strongTopics: topicSignals.strongTopics,
-      mistakeGroupCount: sourceStatus.mistakeJournalAvailable ? groups.length : null,
-      recommendationData: recommendationData,
-      latestRecommendationCode: recommendationData.code || '',
-      recommendedReviewTopics: recommendedReviewTopics,
-      followUpSummaries: followUpSummaries,
-      primaryFollowUpSummary: focusedTopicSummary || followUpSummaries[0] || null,
-      focusedTopicName: latestSession ? getFocusedTopicName(latestSession) : '',
-      followUpTopicText: latestSession ? formatTopicList(getFollowUpPracticedTopics(latestSession)) : '',
-      followUpContext: latestSession ? getFollowUpContext(latestSession) : null,
-      hasFollowUpContext: isFollowUpLikeSession(latestSession),
-      strongestTopic: strongestTopic,
-      weakestTopic: weakestTopic
-    };
-
-    model.perspective = chooseDashboardPerspective(model);
-    model.hero = buildDashboardHero(model);
-    model.focusCard = buildDashboardFocusCard(model);
-    model.followUpOutcome = buildFollowUpOutcome(model);
-
-    return model;
-  }
-
   function hasAnyLearnerProgress(data) {
     if (!data) return false;
 
@@ -3238,294 +2436,6 @@ if (textEl) {
     return !!data.has_progress || masteryCount > 0 || sessionCount > 0 || totalAnswers > 0;
   }
 
-  function setDashboardPerspectiveClass(node, perspective) {
-    if (!node) return;
-    ['repair', 'stretch', 'growth'].forEach(function (name) {
-      node.classList.remove('aq-dashboard-perspective-' + name);
-    });
-    node.classList.add('aq-dashboard-perspective-' + (perspective || 'growth'));
-  }
-
-  function startDashboardNewSession() {
-    pickerMode = 'quiz';
-    loadCoursePicker();
-  }
-
-  function startDashboardEmptyQuiz() {
-    pickerMode = 'quiz';
-    if (selectedCourseId) {
-      loadContentPicker(selectedCourseId);
-      return;
-    }
-    loadCoursePicker();
-  }
-
-  function scrollDashboardToSection(sectionId) {
-    if (!sectionId) return;
-    var selector = sectionId.charAt(0) === '#' ? sectionId : ('#' + sectionId);
-    var target = $(selector);
-    if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }
-
-  function runDashboardCta(action) {
-    if (!action || !action.type) return;
-
-    if (action.type === 'followup' && action.context) {
-      startFocusedFollowUp(action.context);
-      return;
-    }
-    if (action.type === 'scroll') {
-      scrollDashboardToSection(action.sectionId);
-      return;
-    }
-    if (action.type === 'new_session') {
-      startDashboardNewSession();
-    }
-  }
-
-  function renderDashboardAdaptiveHeader(model) {
-    var heroWrap = $('#aq-dashboard-hero');
-    var badgeEl = $('#aq-dashboard-hero-badge');
-    var titleEl = $('#aq-dashboard-hero-title');
-    var textEl = $('#aq-dashboard-hero-text');
-    var primaryBtn = $('#aq-dashboard-hero-primary');
-    var secondaryBtn = $('#aq-dashboard-hero-secondary');
-    var focusWrap = $('#aq-dashboard-focus');
-    var focusLabelEl = $('#aq-dashboard-focus-label');
-    var focusTitleEl = $('#aq-dashboard-focus-title');
-    var focusTextEl = $('#aq-dashboard-focus-text');
-    var focusMetaEl = $('#aq-dashboard-focus-meta');
-    var followUpWrap = $('#aq-dashboard-followup');
-    var followUpLabelEl = $('#aq-dashboard-followup-label');
-    var followUpTitleEl = $('#aq-dashboard-followup-title');
-    var followUpTextEl = $('#aq-dashboard-followup-text');
-    var followUpMetaEl = $('#aq-dashboard-followup-meta');
-    var hero = model && model.hero ? model.hero : {};
-    var focusCard = model && model.focusCard ? model.focusCard : {};
-    var followUpOutcome = model && model.followUpOutcome ? model.followUpOutcome : null;
-    var perspective = model && model.perspective ? model.perspective : 'growth';
-
-    setDashboardPerspectiveClass(heroWrap, perspective);
-    setDashboardPerspectiveClass(focusWrap, perspective);
-
-    if (badgeEl) badgeEl.textContent = hero.badge || 'Growth Mode';
-    if (titleEl) titleEl.textContent = hero.title || 'Your progress is moving in the right direction';
-    if (textEl) {
-      textEl.textContent = hero.text || 'Recent course activity will appear here with a focused recommendation for what to do next.';
-    }
-
-    if (primaryBtn) {
-      primaryBtn.textContent = (hero.primary && hero.primary.label) || 'Start a new session';
-      primaryBtn.onclick = function () {
-        runDashboardCta(hero.primary && hero.primary.action);
-      };
-    }
-
-    if (secondaryBtn) {
-      if (hero.secondary && hero.secondary.label) {
-        secondaryBtn.textContent = hero.secondary.label;
-        secondaryBtn.onclick = function () {
-          runDashboardCta(hero.secondary && hero.secondary.action);
-        };
-        secondaryBtn.classList.remove('aq-hidden');
-      } else {
-        secondaryBtn.onclick = null;
-        secondaryBtn.classList.add('aq-hidden');
-      }
-    }
-
-    if (focusLabelEl) focusLabelEl.textContent = focusCard.label || 'Recent progress';
-    if (focusTitleEl) focusTitleEl.textContent = focusCard.title || 'Course-level progress overview';
-    if (focusTextEl) {
-      focusTextEl.textContent = focusCard.text || 'This view adapts to the currently selected course and updates as recent session and mistake data become available.';
-    }
-    if (focusMetaEl) {
-      var focusMeta = focusCard.meta || '';
-      focusMetaEl.textContent = focusMeta;
-      focusMetaEl.classList.toggle('aq-hidden', !focusMeta);
-    }
-
-    if (followUpWrap) {
-      if (followUpOutcome) {
-        if (followUpLabelEl) followUpLabelEl.textContent = followUpOutcome.label || 'Latest follow-up outcome';
-        if (followUpTitleEl) followUpTitleEl.textContent = followUpOutcome.title || 'Targeted review';
-        if (followUpTextEl) followUpTextEl.textContent = followUpOutcome.text || 'The latest session included a follow-up signal.';
-        if (followUpMetaEl) {
-          var followUpMeta = followUpOutcome.meta || '';
-          followUpMetaEl.textContent = followUpMeta;
-          followUpMetaEl.classList.toggle('aq-hidden', !followUpMeta);
-        }
-        followUpWrap.classList.remove('aq-hidden');
-      } else {
-        followUpWrap.classList.add('aq-hidden');
-      }
-    }
-  }
-
-  function shouldReduceMotion() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
-
-  function triggerDashboardTopCardEntrance() {
-    var cards = [$('#aq-dashboard-hero'), $('#aq-dashboard-focus')].filter(function (card) {
-      return !!card;
-    });
-    if (!cards.length) return;
-
-    cards.forEach(function (card) {
-      card.classList.remove('aq-dashboard-card-enter');
-      card.style.animationDelay = '0ms';
-    });
-
-    if (shouldReduceMotion()) return;
-
-    void cards[0].offsetWidth;
-    cards.forEach(function (card, index) {
-      card.style.animationDelay = (index * 50) + 'ms';
-      card.classList.add('aq-dashboard-card-enter');
-    });
-  }
-
-  function triggerDashboardMasteryBars() {
-    var topicsWrap = $('#aq-dashboard-topics');
-    if (!topicsWrap) return;
-
-    var fills = Array.prototype.slice.call(topicsWrap.querySelectorAll('.aq-dash-fill'));
-    if (!fills.length) return;
-
-    fills.forEach(function (fill) {
-      var targetWidth = fill.style.width || fill.getAttribute('data-target-width') || '0%';
-      fill.setAttribute('data-target-width', targetWidth);
-      fill.classList.remove('aq-dash-fill-animate');
-      fill.classList.remove('aq-dash-fill-prep');
-      fill.style.transitionDelay = '0ms';
-      fill.style.width = targetWidth;
-    });
-
-    if (shouldReduceMotion()) return;
-
-    fills.forEach(function (fill) {
-      fill.classList.add('aq-dash-fill-prep');
-      fill.style.width = '0%';
-    });
-
-    var scheduleFrame = window.requestAnimationFrame || function (callback) {
-      return window.setTimeout(callback, 16);
-    };
-    scheduleFrame(function () {
-      scheduleFrame(function () {
-        fills.forEach(function (fill, index) {
-          fill.classList.remove('aq-dash-fill-prep');
-          fill.classList.add('aq-dash-fill-animate');
-          fill.style.transitionDelay = Math.min(index * 35, 315) + 'ms';
-          fill.style.width = fill.getAttribute('data-target-width') || '0%';
-        });
-      });
-    });
-  }
-
-  function scheduleDashboardMicroInteractions(options, attempt) {
-    options = options || {};
-    attempt = attempt || 0;
-
-    if (shouldReduceMotion()) return;
-
-    var dashboardScreen = $('#aq-screen-dashboard');
-
-    if (!dashboardScreen || dashboardScreen.classList.contains('aq-hidden')) {
-      if (attempt < 1) {
-        window.setTimeout(function () {
-          scheduleDashboardMicroInteractions(options, attempt + 1);
-        }, 90);
-      }
-      return;
-    }
-
-    var scheduleFrame = window.requestAnimationFrame || function (callback) {
-      return window.setTimeout(callback, 16);
-    };
-
-    scheduleFrame(function () {
-      scheduleFrame(function () {
-        window.setTimeout(function () {
-          var visibleDashboard = $('#aq-screen-dashboard');
-          if (!visibleDashboard || visibleDashboard.classList.contains('aq-hidden')) return;
-
-          if (options.cards) {
-            triggerDashboardTopCardEntrance();
-          }
-
-          if (options.mastery) {
-            triggerDashboardMasteryBars();
-          }
-        }, 90);
-      });
-    });
-  }
-
-  function applyDashboardSectionOrder(perspective) {
-    var panel = $('#aq-screen-dashboard .aq-panel');
-    var actions = $('#aq-screen-dashboard .aq-panel-actions');
-    var orderMap = {
-      repair: [
-        'aq-dashboard-section-mistake-journal',
-        'aq-dashboard-section-topic-mastery',
-        'aq-dashboard-section-session-history'
-      ],
-      growth: [
-        'aq-dashboard-section-topic-mastery',
-        'aq-dashboard-section-mistake-journal',
-        'aq-dashboard-section-session-history'
-      ],
-      stretch: [
-        'aq-dashboard-section-topic-mastery',
-        'aq-dashboard-section-mistake-journal',
-        'aq-dashboard-section-session-history'
-      ]
-    };
-    var order = orderMap[perspective] || orderMap.growth;
-
-    if (!panel || !actions) return;
-
-    order.forEach(function (id) {
-      var section = $('#' + id);
-      if (section) panel.insertBefore(section, actions);
-    });
-  }
-
-  function loadAdaptiveDashboardData(courseId) {
-    return {
-      progress: jQuery.ajax({
-        type: 'POST',
-        url: urlProgress,
-        data: JSON.stringify({ selected_course_id: courseId }),
-        contentType: 'application/json'
-      }),
-      recentSessions: loadSessionHistory(courseId, {
-        skipRender: true,
-        limit: 2,
-        timeout: 8000
-      }),
-      mistakeGroups: loadMistakeJournal(courseId, {
-        skipRender: true,
-        timeout: 8000
-      })
-    };
-  }
-
-  function masteryStageClass(label) {
-    switch (label) {
-      case 'Struggling': return 'struggling';
-      case 'Emerging': return 'emerging';
-      case 'Developing': return 'developing';
-      case 'Proficient': return 'proficient';
-      case 'Mastered': return 'mastered';
-      default: return 'developing';
-    }
-  }
-
   function escapeHtml(str) {
     return String(str || '')
       .replace(/&/g, '&amp;')
@@ -3533,188 +2443,6 @@ if (textEl) {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
-  }
-
-  function getReviewItems() {
-    return Array.isArray(reviewState.items) ? reviewState.items : [];
-  }
-
-  function contentTypeLabel(type) {
-    var t = String(type || '').toLowerCase();
-    if (t === 'lecture') return 'Lectures';
-    if (t === 'tutorial') return 'Tutorials';
-    if (t === 'lab') return 'Labs';
-    return t ? t.charAt(0).toUpperCase() + t.slice(1) + 's' : 'Other Content';
-  }
-
-  function contentTypeOrder(type) {
-    var t = String(type || '').toLowerCase();
-    if (t === 'lecture') return 1;
-    if (t === 'tutorial') return 2;
-    if (t === 'lab') return 3;
-    return 99;
-  }
-
-  function renderGroupedMastery(topicsWrap, mastery, topicLabels, contentItems) {
-    topicsWrap.innerHTML = '';
-
-    if (!contentItems || contentItems.length === 0) {
-      renderFlatMastery(topicsWrap, mastery, topicLabels);
-      return;
-    }
-
-    var grouped = {};
-
-    contentItems.forEach(function (item) {
-      var type = (item.content_type || 'other').toLowerCase();
-      var itemTopics = (item.topics || []).filter(function (topic) {
-        return Object.prototype.hasOwnProperty.call(mastery, topic);
-      });
-
-      if (itemTopics.length === 0) return;
-
-      if (!grouped[type]) grouped[type] = [];
-
-      var topicEntries = itemTopics.map(function (topic) {
-        var pct = Math.round((mastery[topic] || 0) * 100);
-        var label = topicLabels[topic] || 'Developing';
-        var cls = masteryStageClass(label);
-        return {
-          topic: topic,
-          pct: pct,
-          label: label,
-          cls: cls
-        };
-      });
-
-      var avgPct = Math.round(
-        topicEntries.reduce(function (sum, t) { return sum + t.pct; }, 0) / topicEntries.length
-      );
-
-      grouped[type].push({
-        title: item.title || 'Untitled Content',
-        week: item.week,
-        topics: topicEntries,
-        avgPct: avgPct
-      });
-    });
-
-    var typeKeys = Object.keys(grouped).sort(function (a, b) {
-      return contentTypeOrder(a) - contentTypeOrder(b);
-    });
-
-    if (typeKeys.length === 0) {
-      renderFlatMastery(topicsWrap, mastery, topicLabels);
-      return;
-    }
-
-    typeKeys.forEach(function (type, typeIndex) {
-      var items = grouped[type].sort(function (a, b) {
-        var aw = typeof a.week === 'number' ? a.week : 999;
-        var bw = typeof b.week === 'number' ? b.week : 999;
-        if (aw !== bw) return aw - bw;
-        return String(a.title).localeCompare(String(b.title));
-      });
-
-      var totalTopics = items.reduce(function (sum, item) {
-        return sum + item.topics.length;
-      }, 0);
-
-      var weightedSum = items.reduce(function (sum, item) {
-        return sum + (item.avgPct * item.topics.length);
-      }, 0);
-
-      var avgPct = totalTopics > 0 ? Math.round(weightedSum / totalTopics) : 0;
-
-      var typeDetails = document.createElement('details');
-      typeDetails.className = 'aq-accordion aq-accordion-type';
-      if (typeIndex === 0) typeDetails.open = true;
-
-      typeDetails.innerHTML =
-        '<summary class="aq-accordion-summary">' +
-        '<div class="aq-accordion-summary-main">' +
-        '<span class="aq-accordion-title">' + escapeHtml(contentTypeLabel(type)) + '</span>' +
-        '<span class="aq-accordion-meta">' + items.length + ' item' + (items.length === 1 ? '' : 's') + ' · ' + totalTopics + ' topic' + (totalTopics === 1 ? '' : 's') + '</span>' +
-        '</div>' +
-        '<div class="aq-accordion-summary-side">' +
-        '<span class="aq-accordion-score">' + avgPct + '% avg</span>' +
-        '<span class="aq-accordion-chevron">⌄</span>' +
-        '</div>' +
-        '</summary>';
-
-      var typeBody = document.createElement('div');
-      typeBody.className = 'aq-accordion-body';
-
-      items.forEach(function (item, itemIndex) {
-        var itemDetails = document.createElement('details');
-        itemDetails.className = 'aq-accordion aq-accordion-item';
-        if (typeIndex === 0 && itemIndex === 0) itemDetails.open = true;
-
-        var weekText = (typeof item.week === 'number') ? ('Week ' + item.week + ' · ') : '';
-
-        itemDetails.innerHTML =
-          '<summary class="aq-accordion-summary aq-accordion-summary-item">' +
-          '<div class="aq-accordion-summary-main">' +
-          '<span class="aq-accordion-title aq-accordion-title-item">' + escapeHtml(item.title) + '</span>' +
-          '<span class="aq-accordion-meta">' + weekText + item.topics.length + ' topic' + (item.topics.length === 1 ? '' : 's') + '</span>' +
-          '</div>' +
-          '<div class="aq-accordion-summary-side">' +
-          '<span class="aq-accordion-score">' + item.avgPct + '% avg</span>' +
-          '<span class="aq-accordion-chevron">⌄</span>' +
-          '</div>' +
-          '</summary>';
-
-        var itemBody = document.createElement('div');
-        itemBody.className = 'aq-accordion-body aq-accordion-body-item';
-
-        item.topics.forEach(function (entry) {
-          var topicBlock = document.createElement('div');
-          topicBlock.className = 'aq-dash-topic';
-          topicBlock.innerHTML =
-            '<div class="aq-dash-topic-row">' +
-            '<span class="aq-dash-topic-name">' + escapeHtml(entry.topic) + '</span>' +
-            '<span class="aq-dash-topic-badge ' + entry.cls + '">' + entry.pct + '% · ' + escapeHtml(entry.label) + '</span>' +
-            '</div>' +
-            '<div class="aq-dash-track">' +
-            '<div class="aq-dash-fill ' + entry.cls + '" style="width:' + entry.pct + '%"></div>' +
-            '</div>';
-
-          itemBody.appendChild(topicBlock);
-        });
-
-        itemDetails.appendChild(itemBody);
-        typeBody.appendChild(itemDetails);
-      });
-
-      typeDetails.appendChild(typeBody);
-      topicsWrap.appendChild(typeDetails);
-    });
-  }
-
-  function renderFlatMastery(topicsWrap, mastery, topicLabels) {
-    var sortedTopics = Object.keys(mastery).sort(function (a, b) {
-      return (mastery[a] || 0) - (mastery[b] || 0);
-    });
-
-    sortedTopics.forEach(function (topic) {
-      var pct = Math.round((mastery[topic] || 0) * 100);
-      var label = topicLabels[topic] || 'Developing';
-      var cls = masteryStageClass(label);
-      var badgeText = pct + '% · ' + label;
-
-      var block = document.createElement('div');
-      block.className = 'aq-dash-topic';
-      block.innerHTML =
-        '<div class="aq-dash-topic-row">' +
-        '<span class="aq-dash-topic-name">' + escapeHtml(topic) + '</span>' +
-        '<span class="aq-dash-topic-badge ' + cls + '">' + badgeText + '</span>' +
-        '</div>' +
-        '<div class="aq-dash-track">' +
-        '<div class="aq-dash-fill ' + cls + '" style="width:' + pct + '%"></div>' +
-        '</div>';
-
-      topicsWrap.appendChild(block);
-    });
   }
 
   function handleExplainSimpler(btn) {
@@ -3924,1285 +2652,361 @@ if (textEl) {
     });
   }
 
-  function classifyFollowUpOutcome(summary, sessionAccuracy) {
-    var masteryDelta = summary && typeof summary.mastery_delta === 'number'
-      ? summary.mastery_delta
-      : 0;
-    var accuracy = typeof sessionAccuracy === 'number' ? sessionAccuracy : 0;
-
-    if (masteryDelta >= 0.03 && accuracy >= 0.8) {
-      return 'Strongly Reinforced';
-    }
-    if (masteryDelta > 0) {
-      return 'Improved';
-    }
-    if (masteryDelta === 0 && accuracy >= 0.6) {
-      return 'Stabilising';
-    }
-    return 'Still Needs Review';
-  }
-
-  function classifyMultiTopicFollowUpOutcome(summaries, sessionAccuracy) {
-    var followUpSummaries = Array.isArray(summaries) ? summaries : [];
-    var accuracy = typeof sessionAccuracy === 'number' ? sessionAccuracy : 0;
-    var positiveCount = followUpSummaries.filter(function (summary) {
-      return summary && typeof summary.mastery_delta === 'number' && summary.mastery_delta > 0;
-    }).length;
-    var strongCount = followUpSummaries.filter(function (summary) {
-      return summary && typeof summary.mastery_delta === 'number' && summary.mastery_delta >= 0.03;
-    }).length;
-
-    if (followUpSummaries.length && strongCount === followUpSummaries.length && accuracy >= 0.8) {
-      return 'Strong Reinforcement';
-    }
-    if (followUpSummaries.length && positiveCount === followUpSummaries.length && accuracy >= 0.6) {
-      return 'Consistent Improvement';
-    }
-    if (positiveCount > 0 || accuracy >= 0.6) {
-      return 'Mixed Improvement';
-    }
-    return 'Still Needs Review';
-  }
-
-  function renderSessionInsight(data) {
-    var wrap = $('#aq-session-insight');
-    if (!wrap) return;
-
-    var focusedFollowUp = isSingleTopicFollowUpSession(data);
-    var multiTopicFollowUp = isMultiTopicFollowUpSession(data);
-    var followUpTopics = getFollowUpPracticedTopics(data);
-    var followUpSummaries = getFollowUpTopicMasterySummaries(data);
-    var strongest = data.strongest_topic_this_session || '';
-    var weakest = data.weakest_topic_this_session || '';
-    var recommendationData = getRecommendationData(data);
-    var recommendation = recommendationData.text;
-    var avgTime = data.avg_time_spent_ms || 0;
-    var sectionTitleEl = $('#aq-results-insight-title');
-    var gridEl = $('#aq-insight-grid');
-    var strongestCardEl = $('#aq-insight-card-strongest');
-    var weakestCardEl = $('#aq-insight-card-weakest');
-    var avgTimeCardEl = $('#aq-insight-card-avg-time');
-    var strongestLabelEl = $('#aq-insight-label-strongest');
-    var weakestLabelEl = $('#aq-insight-label-weakest');
-    var avgTimeLabelEl = $('#aq-insight-label-avg-time');
-    var recommendationCardEl = $('#aq-recommendation-card');
-
-    if (focusedFollowUp) {
-      strongest = classifyFollowUpOutcome(
-        data && data.focused_topic_mastery_summary,
-        data && data.session_accuracy
-      );
-    } else if (multiTopicFollowUp) {
-      strongest = (followUpTopics.length || parseInt(data.topics_practised_count || 0, 10) || 0) + ' topics reviewed';
-      weakest = classifyMultiTopicFollowUpOutcome(
-        followUpSummaries,
-        data && data.session_accuracy
-      );
-    }
-
-    if (!strongest && !weakest && !recommendation) {
-      wrap.classList.add('aq-hidden');
-      return;
-    }
-
-    var strongestEl = $('#aq-insight-strongest');
-    var weakestEl = $('#aq-insight-weakest');
-    var avgTimeEl = $('#aq-insight-avg-time');
-    var recTitleEl = $('#aq-recommendation-title');
-    var recTextEl = $('#aq-recommendation-text');
-
-    if (sectionTitleEl) sectionTitleEl.textContent = (focusedFollowUp || multiTopicFollowUp) ? 'Follow-up Insight' : 'Session Insight';
-    if (gridEl) gridEl.classList.toggle('aq-insight-grid-single', focusedFollowUp);
-    if (strongestCardEl) strongestCardEl.classList.remove('aq-hidden');
-    if (weakestCardEl) weakestCardEl.classList.toggle('aq-hidden', focusedFollowUp);
-    if (avgTimeCardEl) avgTimeCardEl.classList.toggle('aq-hidden', focusedFollowUp || multiTopicFollowUp);
-
-    if (strongestLabelEl) {
-      strongestLabelEl.textContent = focusedFollowUp
-        ? 'Follow-up Outcome'
-        : multiTopicFollowUp
-          ? 'Follow-up Coverage'
-          : 'Best Performed Topic';
-    }
-    if (weakestLabelEl) weakestLabelEl.textContent = multiTopicFollowUp ? 'Outcome' : 'Needs Review';
-    if (avgTimeLabelEl) avgTimeLabelEl.textContent = 'Avg Response Time';
-
-    if (strongestEl) strongestEl.textContent = strongest || '—';
-    if (weakestEl) weakestEl.textContent = focusedFollowUp ? '—' : (weakest || '—');
-    if (avgTimeEl) avgTimeEl.textContent = (focusedFollowUp || multiTopicFollowUp) ? '—' : formatMs(avgTime);
-
-    if (recommendationCardEl) {
-      recommendationCardEl.classList.toggle('aq-hidden', (focusedFollowUp || multiTopicFollowUp) && !recommendation);
-    }
-    if (recTitleEl) {
-      recTitleEl.textContent = recommendationData.title || 'Recommended next step';
-    }
-    if (recTextEl) {
-      recTextEl.textContent = (focusedFollowUp || multiTopicFollowUp)
-        ? (recommendation || '')
-        : (recommendation || 'Keep practising to reinforce your learning.');
-    }
-
-    wrap.classList.remove('aq-hidden');
-  }
-
-  function renderLectureMasterySummary(data) {
-    var wrap = $('#aq-results-lecture-summary');
-    var listEl = $('#aq-results-lecture-list');
-    var titleEl = $('#aq-results-mastery-title');
-    if (!wrap || !listEl || !titleEl) return;
-
-    listEl.innerHTML = '';
-    titleEl.textContent = 'Lecture Mastery Change';
-
-    var focusedSummary = data && data.focused_topic_mastery_summary;
-    var followUpSummaries = getFollowUpTopicMasterySummaries(data);
-    if (isMultiTopicFollowUpSession(data) && followUpSummaries.length > 1) {
-      titleEl.textContent = 'Follow-up Topic Mastery';
-
-      followUpSummaries.slice(0, 2).forEach(function (summary) {
-        var beforePct = masteryPct(summary.mastery_before);
-        var afterPct = masteryPct(summary.mastery_after);
-        var deltaPct = masteryDeltaFromDisplayed(beforePct, afterPct);
-        var deltaClass = deltaPct > 0 ? 'up' : deltaPct < 0 ? 'down' : 'flat';
-        var deltaArrow = deltaPct > 0 ? '↑' : deltaPct < 0 ? '↓' : '→';
-        var deltaLabel = formatMasteryDelta(deltaPct);
-        var card = document.createElement('div');
-
-        card.className = 'aq-lecture-change-card aq-lecture-change-card-followup';
-        card.innerHTML =
-          '<div class="aq-lecture-change-top">' +
-          '<div>' +
-          '<div class="aq-lecture-change-title">' + escapeHtml(summary.topic) + '</div>' +
-          '<div class="aq-lecture-change-meta">Follow-up topic</div>' +
-          '</div>' +
-          '<span class="aq-lecture-change-delta ' + deltaClass + '">' + deltaArrow + ' ' + deltaLabel + '</span>' +
-          '</div>' +
-          '<div class="aq-lecture-change-values">' + beforePct + '% → ' + afterPct + '%</div>';
-
-        listEl.appendChild(card);
-      });
-
-      wrap.classList.remove('aq-hidden');
-      return;
-    }
-
-    if (isSingleTopicFollowUpSession(data) && focusedSummary && focusedSummary.topic) {
-      var beforePct = masteryPct(focusedSummary.mastery_before);
-      var afterPct = masteryPct(focusedSummary.mastery_after);
-      var deltaPct = masteryDeltaFromDisplayed(beforePct, afterPct);
-      var deltaClass = deltaPct > 0 ? 'up' : deltaPct < 0 ? 'down' : 'flat';
-      var deltaArrow = deltaPct > 0 ? '↑' : deltaPct < 0 ? '↓' : '→';
-      var deltaLabel = formatMasteryDelta(deltaPct);
-      var focusedCard = document.createElement('div');
-
-      titleEl.textContent = 'Focused Topic Mastery';
-      focusedCard.className = 'aq-lecture-change-card aq-lecture-change-card-followup';
-      focusedCard.innerHTML =
-        '<div class="aq-lecture-change-top">' +
-        '<div>' +
-        '<div class="aq-lecture-change-title">' + escapeHtml(focusedSummary.topic) + '</div>' +
-        '<div class="aq-lecture-change-meta">Single-topic follow-up</div>' +
-        '</div>' +
-        '<span class="aq-lecture-change-delta ' + deltaClass + '">' + deltaArrow + ' ' + deltaLabel + '</span>' +
-        '</div>' +
-        '<div class="aq-lecture-change-values">' + beforePct + '% → ' + afterPct + '%</div>';
-
-      listEl.appendChild(focusedCard);
-      wrap.classList.remove('aq-hidden');
-      return;
-    }
-
-    var items = (data && data.content_mastery_summaries) || [];
-    if (!items || items.length === 0) {
-      wrap.classList.add('aq-hidden');
-      return;
-    }
-
-    items.forEach(function (item) {
-      var beforePct = masteryPct(item.avg_mastery_before);
-      var afterPct = masteryPct(item.avg_mastery_after);
-      var deltaPct = masteryDeltaFromDisplayed(beforePct, afterPct);
-      var deltaClass = deltaPct > 0 ? 'up' : deltaPct < 0 ? 'down' : 'flat';
-      var deltaArrow = deltaPct > 0 ? '↑' : deltaPct < 0 ? '↓' : '→';
-      var deltaLabel = formatMasteryDelta(deltaPct);
-      var topicCount = item.topic_count || 0;
-
-      var card = document.createElement('div');
-      card.className = 'aq-lecture-change-card';
-      card.innerHTML =
-        '<div class="aq-lecture-change-top">' +
-        '<div>' +
-        '<div class="aq-lecture-change-title">' + escapeHtml(item.title || 'Selected Lecture') + '</div>' +
-        '<div class="aq-lecture-change-meta">' + topicCount + ' topic' + (topicCount === 1 ? '' : 's') + '</div>' +
-        '</div>' +
-        '<span class="aq-lecture-change-delta ' + deltaClass + '">' + deltaArrow + ' ' + deltaLabel + '</span>' +
-        '</div>' +
-        '<div class="aq-lecture-change-values">' + beforePct + '% → ' + afterPct + '%</div>';
-
-      listEl.appendChild(card);
-    });
-
-    wrap.classList.remove('aq-hidden');
-  }
-
-  function renderResultsFollowUp(data) {
-    var wrap = $('#aq-results-follow-up');
-    var topicEl = $('#aq-results-follow-up-topic');
-    var btn = $('#aq-btn-results-follow-up');
-    if (!wrap || !topicEl || !btn) return;
-
-    var recommendationData = getRecommendationData(data);
-    var followUp = getFollowUpContext(data);
-    if (!followUp || recommendationData.code !== 'focused_follow_up') {
-      wrap.classList.add('aq-hidden');
-      btn.onclick = null;
-      return;
-    }
-    topicEl.textContent = 'Follow up focused on: ' + followUp.topicText;
-    btn.onclick = function () {
-      startFocusedFollowUp(followUp);
-    };
-    wrap.classList.remove('aq-hidden');
-  }
-
+  // ── Results ────────────────────────────────────────────────────────
   // ── Results ────────────────────────────────────────────────────────
   function showResults(data) {
-    var score = data.session_score || state.sessionScore;
     var total = state.maxQuestionsCurrent;
-    var pct = Math.round((score / total) * 100);
-    var sessionAccuracy = typeof data.session_accuracy === 'number'
-      ? Math.round(data.session_accuracy * 100)
-      : pct;
-    var lecturesPractised = data.lectures_practised_count;
-    var topicsPractised = data.topics_practised_count;
-    var lectureSummaries = data.content_mastery_summaries || [];
+    var recommendation = getRecommendationData(data);
+    var followUp = recommendation.code === 'focused_follow_up' ? getFollowUpContext(data) : null;
+    $('#aq-results-title').textContent = (data.session_score || state.sessionScore || 0) + ' of ' + total + ' correct';
+    $('#aq-results-text').textContent = recommendation.text;
+    $('#aq-results-answers').innerHTML = $('#aq-results-changes').innerHTML = waitingHtml('Loading…');
 
-    if (typeof lecturesPractised !== 'number') {
-      lecturesPractised = lectureSummaries.length;
-    }
-
-    if (typeof topicsPractised !== 'number') {
-      topicsPractised = Array.isArray(data.practiced_topics) ? data.practiced_topics.length : 0;
-    }
-
-    var emojiEl = $('#aq-result-emoji');
-    var msgEl = $('#aq-results-msg') || $('#aq-score-msg');
-    if (emojiEl) emojiEl.textContent = pct >= 80 ? '🏆' : pct >= 60 ? '🎉' : '📚';
-    if (msgEl) msgEl.textContent = pct >= 80 ? 'Excellent — you\'ve mastered this material!'
-      : pct >= 60 ? 'Good work! Keep practising to improve.'
-        : 'Keep going — every attempt builds mastery!';
-
-    var numEl = $('#aq-score-num');
-    var denomEl = $('#aq-score-denom');
-    if (numEl) numEl.textContent = score;
-    if (denomEl) denomEl.textContent = '/ ' + total;
-
-    // Animate ring
-    var ring = $('#aq-ring-fill');
-var numEl = $('#aq-score-num');
-if (ring) {
-  var circumference = 326.7;
-  var offset = circumference - (pct / 100) * circumference;
-  setTimeout(function () { ring.style.strokeDashoffset = offset; }, 120);
-  ring.classList.remove('ring-strong', 'ring-mid', 'ring-weak');
-  if (pct >= 75) ring.classList.add('ring-strong');
-  else if (pct >= 50) ring.classList.add('ring-mid');
-  else ring.classList.add('ring-weak');
-}
-
-if (numEl) {
-  numEl.textContent = '0';
-  var countTarget = score;
-  var countDuration = 900;
-  var countStart = Date.now();
-  function animateCount() {
-    var elapsed = Date.now() - countStart;
-    var progress = Math.min(elapsed / countDuration, 1);
-    var eased = 1 - Math.pow(1 - progress, 3);
-    numEl.textContent = Math.round(eased * countTarget);
-    if (progress < 1) requestAnimationFrame(animateCount);
-  }
-  setTimeout(function() { requestAnimationFrame(animateCount); }, 120);
-}
-
-    // Stats
-    var els = {
-      '#aq-summary-accuracy': sessionAccuracy + '%',
-      '#aq-summary-avg-time': formatMs(data.avg_time_spent_ms),
-      '#aq-summary-lectures': String(lecturesPractised || 0),
-      '#aq-summary-topics': String(topicsPractised || 0)
-    };
-    Object.keys(els).forEach(function (sel) {
-      var el = element.querySelector(sel);
-      if (el) el.textContent = els[sel];
-    });
-
-
-    renderSessionInsight(data);
-    renderLectureMasterySummary(data);
-    renderResultsFollowUp(data);
+    var mainBtn = $('#aq-btn-results-main');
+    mainBtn.textContent = followUp ? 'Practise ' + followUp.topicText : 'Practise again';
+    mainBtn.onclick = followUp
+      ? function () { startFocusedFollowUp(followUp); }
+      : function () { startSessionWithIds(selectedContentIds, selectedCourseId, selectedMode, { questionCount: total }); };
 
     showScreen('results');
+    focusOn('#aq-results-title');
+
+    Promise.all([
+      post(urlSessionHistory, { selected_course_id: selectedCourseId, limit: 1, include_questions: true }),
+      post(urlProgress, { selected_course_id: selectedCourseId })
+    ]).then(function (replies) {
+      var session = ((replies[0] && replies[0].sessions) || [])[0];
+      renderResultAnswers(session ? countedQuestions(session) : []);
+      renderResultChanges(session ? countedQuestions(session) : [], replies[1], data);
+    });
   }
 
-  // ── Dashboard ──────────────────────────────────────────────────────
-  function renderDashboard(data) {
-    if (!data || !data.success) {
-      alert('Could not load progress dashboard.');
-      showScreen(state.dashboardOrigin === 'results' ? 'results' : 'start');
-      return;
+  function waitingHtml(text) {
+    return '<p class="aq-explanation-loading aq-inline-wait"><span class="aq-inline-spinner" aria-hidden="true"></span>' + text + '</p>';
+  }
+
+  // Guided steps are practice only, so they are left out of scores and reviews.
+  function countedQuestions(session) {
+    return (session.question_log || []).filter(function (entry) { return !entry.is_recovery_step; });
+  }
+
+  function renderResultAnswers(questions) {
+    var list = $('#aq-results-answers');
+    list.innerHTML = questions.length ? '' : '<p class="aq-level-text">Your answers are saved. Open Past sessions to review them.</p>';
+    questions.forEach(function (question, index) {
+      var row = elementFrom('<button type="button" class="aq-row">' + resultIcon(question.is_correct) +
+        '<span class="aq-row-text"><strong>' + escapeHtml(question.question_text) + '</strong>' +
+        '<span>' + escapeHtml(question.topic) + ' · ' + (question.is_correct ? 'Correct' : 'Wrong') + '</span></span></button>');
+      row.onclick = function () {
+        openReview(questions, index, function () { showScreen('results'); focusOn('#aq-results-title'); });
+      };
+      list.appendChild(row);
+    });
+  }
+
+  function renderResultChanges(questions, progress, data) {
+    var mastery = (progress && progress.topic_mastery) || {};
+    var changes = {};
+    questions.forEach(function (question) {
+      if (typeof question.mastery_change !== 'number' || typeof mastery[question.topic] !== 'number') return;
+      changes[question.topic] = (changes[question.topic] || 0) + question.mastery_change;
+    });
+    var html = Object.keys(changes).map(function (topic) {
+      return topicRowHtml(topic, Math.round(mastery[topic] * 100), Math.round((mastery[topic] - changes[topic]) * 100));
+    }).join('');
+    // Sessions from before changes were saved per answer: show the lecture averages instead.
+    if (!html) {
+      html = (data.content_mastery_summaries || []).map(function (item) {
+        return topicRowHtml(item.title || 'Lecture', Math.round(item.avg_mastery_after * 100), Math.round(item.avg_mastery_before * 100));
+      }).join('');
     }
+    $('#aq-results-changes').innerHTML = html || '<p class="aq-level-text">The change could not be loaded. Open My progress to see your level.</p>';
+  }
 
-    var courseLabelEl = $('#aq-dashboard-course-label');
-    if (courseLabelEl)
-      courseLabelEl.textContent = 'Course: ' + (selectedCourseName || data.course_id || '—');
-
-    var backBtn = $('#aq-btn-back-results');
-    if (backBtn)
-      backBtn.textContent = state.dashboardOrigin === 'results' ? '← Back to Results' : '← Back to Home';
-
-    var topicsWrap = $('#aq-dashboard-topics');
-    var emptyEl = $('#aq-dashboard-empty');
-    var topSummaryEl = $('#aq-dashboard-top-summary');
-    var noProgressEl = $('#aq-dashboard-no-progress');
-    var noProgressStartBtn = $('#aq-btn-dashboard-empty-start');
-    var dashboardSections = [
-      $('#aq-dashboard-section-topic-mastery'),
-      $('#aq-dashboard-section-mistake-journal'),
-      $('#aq-dashboard-section-session-history')
-    ];
-    if (topicsWrap) topicsWrap.innerHTML = '';
-
-    var overallAccuracy = '—';
-    if (typeof data.overall_accuracy === 'number') {
-      overallAccuracy = Math.round(data.overall_accuracy * 100) + '%';
-    }
-
-    var fields = {
-      '#aq-dash-sessions': data.session_count || 0,
-      '#aq-dash-total-answers': data.total_answers || 0,
-      '#aq-dash-overall-accuracy': overallAccuracy,
-      '#aq-dash-avg-time': formatMs(data.overall_avg_time_spent_ms || 0)
+  // ── My progress ────────────────────────────────────────────────────
+  function buildDashboardModel(progress, sessions, mistakeGroups) {
+    var recentSignals = getRecentPerformanceSignals(sessions);
+    var topicSignals = getDashboardTopicSignals(progress);
+    var latestSession = getLatestCourseSession(sessions);
+    var model = {
+      progress: progress,
+      sessions: sessions,
+      mistakes: listMistakes(mistakeGroups),
+      overallAccuracy: typeof progress.overall_accuracy === 'number' ? progress.overall_accuracy : null,
+      recentIncorrectRate: recentSignals.recentIncorrectRate,
+      weakTopics: topicSignals.weakTopics,
+      strongTopics: topicSignals.strongTopics,
+      latestRecommendationCode: getRecommendationData(latestSession).code,
+      strongestTopic: getStrongestCourseTopic(progress, topicSignals.strongTopics),
+      weakestTopic: getWeakestCourseTopic(progress, topicSignals.weakTopics)
     };
-    Object.keys(fields).forEach(function (sel) {
-      var el = element.querySelector(sel);
-      if (el) el.textContent = fields[sel];
-    });
-
-    if (noProgressStartBtn) noProgressStartBtn.onclick = startDashboardEmptyQuiz;
-
-    if (!hasAnyLearnerProgress(data)) {
-      state.dashboardModel = null;
-      if (topSummaryEl) topSummaryEl.classList.add('aq-hidden');
-      if (noProgressEl) noProgressEl.classList.remove('aq-hidden');
-      dashboardSections.forEach(function (section) {
-        if (section) section.classList.add('aq-hidden');
-      });
-      if (emptyEl) emptyEl.classList.remove('aq-hidden');
-      showScreen('dashboard');
-      return;
-    }
-    if (topSummaryEl) topSummaryEl.classList.remove('aq-hidden');
-    if (noProgressEl) noProgressEl.classList.add('aq-hidden');
-    dashboardSections.forEach(function (section) {
-      if (section) section.classList.remove('aq-hidden');
-    });
-
-    if (!data.topic_mastery || Object.keys(data.topic_mastery).length === 0) {
-      if (emptyEl) emptyEl.classList.remove('aq-hidden');
-      showScreen('dashboard');
-      return;
-    }
-    if (emptyEl) emptyEl.classList.add('aq-hidden');
-
-    if (topicsWrap) {
-      var mastery = data.topic_mastery || {};
-      var topicLabels = data.topic_labels || {};
-      var contentItems = data.content_items || [];
-
-      renderGroupedMastery(topicsWrap, mastery, topicLabels, contentItems);
-    }
-
-    showScreen('dashboard');
-    scheduleDashboardMicroInteractions({
-      mastery: true,
-      cards: false
-    });
+    model.reviewTopic = getRecommendedReviewTopics(latestSession)[0] || model.weakestTopic;
+    model.perspective = chooseDashboardPerspective(model);
+    return model;
   }
 
-  function renderMistakeJournal(groups) {
-    var wrap = $('#aq-mistake-journal-groups');
-    var empty = $('#aq-mistake-journal-empty');
-
-    if (!wrap) return;
-    wrap.innerHTML = '';
-    wrap.classList.add('aq-mistake-groups');
-
-    var renderedGroups = (groups || []).filter(function (group) {
-      return !isPlaceholderLectureTitle(group && group.lecture_title);
-    });
-
-    if (!renderedGroups.length) {
-      if (empty) empty.classList.remove('aq-hidden');
-      return;
-    }
-
-    if (empty) empty.classList.add('aq-hidden');
-
-    var totalLectures = renderedGroups.length;
-    var totalTopics = renderedGroups.reduce(function (sum, group) {
-      return sum + (parseInt(group.topic_count, 10) || 0);
-    }, 0);
-    var totalMistakes = renderedGroups.reduce(function (sum, group) {
-      return sum + (parseInt(group.mistake_count, 10) || 0);
-    }, 0);
-
-    var lecturesDetails = document.createElement('details');
-    lecturesDetails.className = 'aq-accordion aq-accordion-type aq-mistake-outer-group';
-    lecturesDetails.open = true;
-    lecturesDetails.innerHTML =
-      '<summary class="aq-accordion-summary">' +
-      '<div class="aq-accordion-summary-main">' +
-      '<span class="aq-accordion-title">Lectures</span>' +
-      '<span class="aq-accordion-meta">' +
-      totalLectures + ' lecture' + (totalLectures === 1 ? '' : 's') +
-      ' · ' +
-      totalTopics + ' topic' + (totalTopics === 1 ? '' : 's') +
-      '</span>' +
-      '</div>' +
-      '<div class="aq-accordion-summary-side">' +
-      '<span class="aq-accordion-score">' + formatMistakeCountLabel(totalMistakes) + '</span>' +
-      '<span class="aq-accordion-chevron" aria-hidden="true">⌄</span>' +
-      '</div>' +
-      '</summary>';
-
-    var lecturesBody = document.createElement('div');
-    lecturesBody.className = 'aq-accordion-body aq-mistake-outer-body';
-
-    renderedGroups.forEach(function (group, groupIndex) {
-      var details = document.createElement('details');
-      details.className = 'aq-accordion aq-accordion-item aq-mistake-group';
-      if (groupIndex === 0) details.open = true;
-
-      var metaParts = [];
-      if (typeof group.lecture_week === 'number') {
-        metaParts.push('Week ' + group.lecture_week);
-      }
-      if (group.lecture_scope_kind === 'scope') {
-        metaParts.push('Selected content scope');
-      }
-      metaParts.push((group.topic_count || 0) + ' topic' + ((group.topic_count || 0) === 1 ? '' : 's') + ' affected');
-
-      var summary = document.createElement('summary');
-      summary.className = 'aq-accordion-summary';
-      summary.innerHTML =
-        '<div class="aq-accordion-summary-main">' +
-        '<div class="aq-accordion-title aq-accordion-title-item">' + escapeHtml(group.lecture_title || 'Selected content') + '</div>' +
-        '<div class="aq-accordion-meta">' + escapeHtml(metaParts.join(' · ')) + '</div>' +
-        '</div>' +
-        '<div class="aq-accordion-summary-side">' +
-        '<span class="aq-accordion-score">' + formatMistakeCountLabel(group.mistake_count || 0) + '</span>' +
-        '<span class="aq-accordion-chevron" aria-hidden="true">⌄</span>' +
-        '</div>';
-      details.appendChild(summary);
-
-      var body = document.createElement('div');
-      body.className = 'aq-accordion-body aq-accordion-body-item aq-mistake-topic-list';
-
-      (group.topics || []).forEach(function (topicGroup) {
-        var row = document.createElement('div');
-        row.className = 'aq-mistake-topic-row';
-        row.innerHTML =
-          '<div class="aq-mistake-topic-main">' +
-          '<div class="aq-mistake-topic-name">' + escapeHtml(topicGroup.topic || 'General') + '</div>' +
-          '<div class="aq-mistake-topic-meta">' +
-          '<span class="aq-mistake-topic-count">' + formatMistakeCountLabel(topicGroup.mistake_count || 0) + '</span>' +
-          '<span>Latest: ' + escapeHtml(formatDateTime(topicGroup.latest_at)) + '</span>' +
-          '</div>' +
-          '</div>' +
-          '<button class="aq-btn-session aq-btn-mistake-review" type="button" data-lecture-key="' + escapeHtml(group.lecture_key || '') + '" data-topic="' + escapeHtml(topicGroup.topic || '') + '">Review mistakes</button>';
-
-        body.appendChild(row);
-      });
-
-      details.appendChild(body);
-      lecturesBody.appendChild(details);
-    });
-
-    lecturesDetails.appendChild(lecturesBody);
-    wrap.appendChild(lecturesDetails);
-
-    wrap.querySelectorAll('.aq-btn-mistake-review').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        loadMistakeReview(
-          btn.getAttribute('data-lecture-key'),
-          btn.getAttribute('data-topic'),
-          btn
-        );
-      });
-    });
-  }
-
-  function renderSessionHistory(sessions, options) {
-    options = options || {};
-    var wrap = options.wrap || $('#aq-session-history-list');
-    var empty = options.empty || $('#aq-session-history-empty');
-    var showReviewButton = !!options.showReviewButton;
-    var allowFollowUp = !!options.allowFollowUp;
-
-    if (!wrap) return;
-    wrap.innerHTML = '';
-
-    if (!sessions || sessions.length === 0) {
-      if (empty) empty.classList.remove('aq-hidden');
-      return;
-    }
-
-    if (empty) empty.classList.add('aq-hidden');
-
-    sessions.forEach(function (session, idx) {
-      if (session && session.session_id && session.question_log && session.question_log.length) {
-        state.sessionReviewCache[session.session_id] = session;
-      }
-
-      var score = (session.correct_answers || 0) + ' / ' + (session.target_questions || 0);
-      var pct = Math.round((session.accuracy || 0) * 100);
-      var modeText = getLearnerSessionLabel(session);
-      var lectureTitles = Array.isArray(session.selected_content_titles) && session.selected_content_titles.length
-        ? session.selected_content_titles.join(', ')
-        : '—';
-      var focusedFollowUp = isSingleTopicFollowUpSession(session);
-      var multiTopicFollowUp = isMultiTopicFollowUpSession(session);
-      var isFollowUp = isFollowUpSession(session);
-      var followUpTopics = getFollowUpPracticedTopics(session);
-      var primaryLabel = focusedFollowUp ? 'Focus Topic' : (multiTopicFollowUp ? 'Topics Reviewed' : 'Best Performed Topic');
-      var primaryValue = focusedFollowUp
-        ? (getFocusedTopicName(session) || '—')
-        : (multiTopicFollowUp
-          ? (formatTopicList(followUpTopics) || ((followUpTopics.length || 2) + ' topics reviewed'))
-          : (session.strongest_topic_this_session || '—'));
-      var secondaryLabel = focusedFollowUp ? 'Accuracy' : (multiTopicFollowUp ? 'Outcome' : 'Needs Review');
-      var secondaryValue = focusedFollowUp
-        ? (pct + '%')
-        : (multiTopicFollowUp
-          ? classifyMultiTopicFollowUpOutcome(getFollowUpTopicMasterySummaries(session), session.accuracy)
-          : (session.weakest_topic_this_session || '—'));
-      var followUp = allowFollowUp ? getFollowUpContext(session) : null;
-      var recommendationData = getRecommendationData(session);
-      var recommendationHeading = recommendationData.title || 'Recommendation';
-      var recommendationText = recommendationData.text || 'Keep building mastery through regular practice.';
-
-      var actionsHtml = '';
-      var actionButtons = [];
-      if (showReviewButton && session.question_log && session.question_log.length) {
-        actionButtons.push(
-          '<button class="aq-btn-session aq-btn-session-review" type="button" data-session-index="' + idx + '">Review Session</button>'
-        );
-      }
-      if (followUp) {
-        actionButtons.push(
-          '<button class="aq-btn-session aq-btn-session-follow-up" type="button" data-session-index="' + idx + '">Start Follow-up Quiz</button>'
-        );
-      }
-      if (actionButtons.length) {
-        actionsHtml =
-          '<div class="aq-session-actions-wrap">' +
-          (followUp
-            ? '<div class="aq-follow-up-sub aq-follow-up-sub-card">Follow up focused on: ' + escapeHtml(followUp.topicText) + '</div>'
-            : '') +
-          '<div class="aq-session-actions">' +
-          actionButtons.join('') +
-          '</div>' +
-          '</div>';
-      }
-
-      var card = document.createElement('div');
-      var strengthClass = '';
-      if (!isFollowUp) {
-        if (pct >= 75) {
-          strengthClass = ' aq-session-card-strong';
-        } else if (pct >= 50) {
-          strengthClass = ' aq-session-card-mid';
-        } else {
-          strengthClass = ' aq-session-card-weak';
-        }
-      }
-      card.className = 'aq-session-card' + (isFollowUp ? ' aq-session-card-followup' : '') + strengthClass; card.innerHTML =
-        '<div class="aq-session-card-top">' +
-        '<div>' +
-        '<div class="aq-session-date">' + formatDateTime(session.ended_at || session.started_at) + '</div>' +
-        '<div class="aq-session-meta-row">' +
-        '<div class="aq-session-meta">' + (isFollowUp ? 'Completed follow-up quiz' : 'Completed session') + '</div>' +
-        (isFollowUp ? '<span class="aq-session-kind-badge aq-session-kind-badge-followup">Follow-up Quiz</span>' : '') +
-        '</div>' +
-        '</div>' +
-        '<div class="aq-session-score-badge">' + score + ' · ' + pct + '%</div>' +
-        '</div>' +
-
-        '<div class="aq-session-context">' +
-        '<div class="aq-session-context-row">' +
-        '<span class="aq-session-context-label">Mode</span>' +
-        '<span class="aq-session-context-value">' + escapeHtml(modeText) + '</span>' +
-        '</div>' +
-        '<div class="aq-session-context-row">' +
-        '<span class="aq-session-context-label">Lectures</span>' +
-        '<span class="aq-session-context-value">' + escapeHtml(lectureTitles) + '</span>' +
-        '</div>' +
-        '</div>' +
-
-        '<div class="aq-session-card-grid">' +
-        '<div class="aq-session-mini">' +
-        '<span class="aq-session-mini-label">' + primaryLabel + '</span>' +
-        '<span class="aq-session-mini-value">' + escapeHtml(primaryValue) + '</span>' +
-        '</div>' +
-        '<div class="aq-session-mini">' +
-        '<span class="aq-session-mini-label">' + secondaryLabel + '</span>' +
-        '<span class="aq-session-mini-value">' + escapeHtml(secondaryValue) + '</span>' +
-        '</div>' +
-        '<div class="aq-session-mini">' +
-        '<span class="aq-session-mini-label">Avg Response Time</span>' +
-        '<span class="aq-session-mini-value">' + formatMs(session.avg_time_spent_ms || 0) + '</span>' +
-        '</div>' +
-        '</div>' +
-
-        '<div class="aq-session-recommendation">' +
-        '<strong>' + escapeHtml(recommendationHeading) + ':</strong> ' + escapeHtml(recommendationText) +
-        '</div>' +
-
-        actionsHtml;
-
-      wrap.appendChild(card);
-    });
-
-    if (showReviewButton) {
-      wrap.querySelectorAll('.aq-btn-session-review').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var idx = parseInt(btn.getAttribute('data-session-index'), 10);
-          openSessionReview(sessions[idx]);
+  // One entry per lecture and topic, most recent first.
+  function listMistakes(groups) {
+    var mistakes = [];
+    (groups || []).forEach(function (group) {
+      if (isPlaceholderLectureTitle(group.lecture_title)) return;
+      (group.topics || []).forEach(function (topic) {
+        mistakes.push({
+          lectureKey: group.lecture_key,
+          topic: topic.topic || 'General',
+          total: parseInt(topic.mistake_count, 10) || 0,
+          latestAt: topic.latest_at
         });
       });
-    }
-
-    if (allowFollowUp) {
-      wrap.querySelectorAll('.aq-btn-session-follow-up').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var idx = parseInt(btn.getAttribute('data-session-index'), 10);
-          var followUp = getFollowUpContext(sessions[idx]);
-          if (followUp) startFocusedFollowUp(followUp);
-        });
-      });
-    }
-  }
-
-  function updateHistoryPager() {
-    var total = state.historySessions.length;
-    var pageSize = state.historyPageSize;
-    var totalPages = total > 0 ? Math.ceil(total / pageSize) : 1;
-    var currentPage = state.historyPage + 1;
-    var pagerConfigs = [
-      {
-        wrap: $('#aq-history-pager-wrap'),
-        info: $('#aq-history-page-info'),
-        prev: $('#aq-btn-history-prev'),
-        next: $('#aq-btn-history-next')
-      },
-      {
-        wrap: $('#aq-history-pager-wrap-bottom'),
-        info: $('#aq-history-page-info-bottom'),
-        prev: $('#aq-btn-history-prev-bottom'),
-        next: $('#aq-btn-history-next-bottom')
-      }
-    ];
-
-    pagerConfigs.forEach(function (pager) {
-      if (pager.wrap) {
-        pager.wrap.classList.toggle('aq-hidden', total === 0);
-      }
-      if (pager.info) {
-        pager.info.textContent = 'Page ' + currentPage + ' of ' + totalPages;
-      }
-      if (pager.prev) pager.prev.disabled = state.historyPage <= 0;
-      if (pager.next) pager.next.disabled = state.historyPage >= totalPages - 1;
     });
+    return mistakes.sort(function (a, b) { return new Date(b.latestAt || 0) - new Date(a.latestAt || 0); });
   }
 
-  function renderHistoryPage() {
-    var start = state.historyPage * state.historyPageSize;
-    var end = start + state.historyPageSize;
-    var pageSessions = state.historySessions.slice(start, end);
-
-    renderSessionHistory(pageSessions, {
-      wrap: $('#aq-history-list'),
-      empty: $('#aq-history-empty'),
-      showReviewButton: true,
-      allowFollowUp: true
-    });
-
-    updateHistoryPager();
-  }
-
-  function answerDisplay(question, key) {
-    if (!key) return '—';
-    var options = question.options || {};
-    var text = options[key] || '';
-    return text ? (key + ' — ' + text) : key;
-  }
-
-  function formatRecoveryTriggerReason(reason) {
-    if (reason === 'thoughtful_wrong_answer') return 'thoughtful struggle';
-    if (reason === 'repeated_wrong_topic') return 'repeated difficulty';
-    return 'guided support';
-  }
-
-  function formatRecoveryOutcome(question) {
-    if (!question) return 'still needs review';
-    if (question.recovery_outcome === 'recovered') return 'recovered';
-    if (question.recovery_outcome === 'still_needs_review') return 'still needs review';
-    return question.is_correct ? 'recovered' : 'still needs review';
-  }
-
-  function formatRecoveryContextOutcome(recoveryContext) {
-    if (!recoveryContext) return 'still needs review';
-    if (recoveryContext.recovery_outcome === 'recovered') return 'recovered';
-    if (recoveryContext.recovery_outcome === 'still_needs_review') return 'still needs review';
-    if (recoveryContext.guided_recovery_used) return 'guided recovery used';
-    if (recoveryContext.worked_example_primer_used) {
-      if (recoveryContext.worked_example_primer_choice === 'continue_to_quiz') return 'worked example used';
-      if (recoveryContext.worked_example_primer_choice === 'practice_one_yourself') return 'worked example then practice';
-      return 'worked example viewed';
-    }
-    if (recoveryContext.guided_recovery_offered) return 'guided recovery offered';
-    return 'still needs review';
-  }
-
-  function formatConfidenceLabel(confidence) {
-    var normalized = String(confidence || '').trim().toLowerCase();
-    if (normalized === 'low') return 'Not sure';
-    if (normalized === 'medium') return 'Somewhat sure';
-    if (normalized === 'high') return 'Very sure';
-    return '';
-  }
-
-  function openReviewModal(config) {
-    reviewState.items = Array.isArray(config && config.items) ? config.items.slice() : [];
-    reviewState.questionIndex = 0;
-    reviewState.mode = (config && config.mode) || 'session';
-    reviewState.badge = (config && config.badge) || 'Session Review';
-    reviewState.title = (config && config.title) || 'Session Review';
-    reviewState.subtitle = (config && config.subtitle) || '—';
-
-    renderReviewQuestion();
-
-    $('#aq-review-modal').classList.remove('aq-hidden');
-    document.body.classList.add('aq-modal-open');
-  }
-
-  function renderReviewQuestion() {
-    var items = getReviewItems();
-    if (!items.length) return;
-
-    var q = items[reviewState.questionIndex];
-    var total = items.length;
-
-    var badgeEl = $('#aq-review-badge');
-    if (badgeEl) badgeEl.textContent = reviewState.badge || 'Session Review';
-    $('#aq-review-session-title').textContent = reviewState.title || 'Session Review';
-    $('#aq-review-session-sub').textContent = reviewState.subtitle || '—';
-
-    $('#aq-review-topic').textContent = q.topic || 'General';
-    $('#aq-review-counter').textContent = (reviewState.questionIndex + 1) + ' / ' + total;
-
-    var diff = q.difficulty || 3;
-    var diffEl = $('#aq-review-difficulty');
-    diffEl.textContent = DIFF_LABEL[diff] || 'Medium';
-    diffEl.className = 'aq-tag aq-tag-diff ' + (DIFF_CLASS[diff] || '');
-
-    $('#aq-review-question-text').textContent = q.question_text || q.question_id || 'Question unavailable';
-
-    var optionsWrap = $('#aq-review-options');
-    optionsWrap.innerHTML = '';
-
-    ['A', 'B', 'C', 'D'].forEach(function (key) {
-      if (!q.options || !q.options[key]) return;
-
-      var option = document.createElement('button');
-      option.type = 'button';
-      option.disabled = true;
-      option.className = 'aq-opt';
-
-      if (key === q.selected_answer && key === q.correct_answer) {
-        option.classList.add('selected', 'correct');
-      } else if (key === q.selected_answer && key !== q.correct_answer) {
-        option.classList.add('selected', 'incorrect');
-      } else if (key === q.correct_answer) {
-        option.classList.add('correct');
-      }
-
-      option.innerHTML =
-        '<span class="aq-opt-key">' + key + '</span>' +
-        '<span class="aq-opt-text">' + escapeHtml(q.options[key]) + '</span>';
-
-      optionsWrap.appendChild(option);
-    });
-
-    var banner = $('#aq-review-banner');
-    var icon = $('#aq-review-icon');
-    var label = $('#aq-review-label');
-
-    if (q.is_correct) {
-      banner.className = 'aq-feedback-banner correct';
-      icon.textContent = '✓';
-      label.textContent = 'Correct';
-    } else {
-      banner.className = 'aq-feedback-banner incorrect';
-      icon.textContent = '✕';
-      label.textContent = 'Incorrect';
-    }
-
-    var reviewCard = element.querySelector('.aq-review-card');
-if (reviewCard) {
-  reviewCard.classList.remove('review-correct', 'review-incorrect');
-  reviewCard.classList.add(q.is_correct ? 'review-correct' : 'review-incorrect');
-}
-
-    $('#aq-review-time-chip').textContent = 'Time: ' + formatMs(q.time_spent_ms || 0);
-    var confidenceChip = $('#aq-review-confidence-chip');
-    if (confidenceChip) {
-      var confidenceLabel = formatConfidenceLabel(q.confidence);
-      confidenceChip.textContent = confidenceLabel ? ('Confidence: ' + confidenceLabel) : 'Confidence: —';
-      confidenceChip.classList.toggle('aq-hidden', !confidenceLabel);
-    }
-    var sourceChip = $('#aq-review-source-chip');
-    if (sourceChip) {
-      var sourceText = String(q.session_reference || '').trim();
-      sourceChip.textContent = sourceText || 'Session';
-      sourceChip.classList.toggle('aq-hidden', !(reviewState.mode === 'mistake' && sourceText));
-    }
-    var dateChip = $('#aq-review-date-chip');
-    if (dateChip) {
-      var loggedAt = q.session_ended_at ? ('Logged: ' + formatDateTime(q.session_ended_at)) : '';
-      dateChip.textContent = loggedAt || 'Logged: —';
-      dateChip.classList.toggle('aq-hidden', !(reviewState.mode === 'mistake' && loggedAt));
-    }
-    var recoveryChip = $('#aq-review-recovery-chip');
-    if (recoveryChip) {
-      recoveryChip.classList.add('aq-session-meta-chip-recovery');
-      if (q.is_recovery_step) {
-        recoveryChip.textContent = 'Guided Recovery';
-        recoveryChip.classList.remove('aq-hidden');
-      } else if (q.recovery_context && q.recovery_context.guided_recovery_used) {
-        recoveryChip.textContent = 'Guided Recovery Used';
-        recoveryChip.classList.remove('aq-hidden');
-      } else if (q.recovery_context && q.recovery_context.worked_example_primer_used) {
-        recoveryChip.textContent = 'Worked Example Used';
-        recoveryChip.classList.remove('aq-hidden');
-      } else {
-        recoveryChip.classList.add('aq-hidden');
-      }
-    }
-    var recoveryMeta = $('#aq-review-recovery-meta');
-    var recoveryTrigger = $('#aq-review-recovery-trigger');
-    var recoveryTopic = $('#aq-review-recovery-topic');
-    var recoveryOutcome = $('#aq-review-recovery-outcome');
-    if (recoveryMeta && recoveryTrigger && recoveryTopic && recoveryOutcome) {
-      if (q.is_recovery_step) {
-        recoveryTrigger.textContent = formatRecoveryTriggerReason(q.recovery_trigger_reason);
-        recoveryTopic.textContent = q.recovery_for_topic || q.topic || 'General';
-        recoveryOutcome.textContent = formatRecoveryOutcome(q);
-        recoveryMeta.classList.remove('aq-hidden');
-      } else if (q.recovery_context && (q.recovery_context.guided_recovery_used || q.recovery_context.guided_recovery_offered)) {
-        recoveryTrigger.textContent = formatRecoveryTriggerReason(q.recovery_context.trigger_reason);
-        recoveryTopic.textContent = q.topic || 'General';
-        recoveryOutcome.textContent = formatRecoveryContextOutcome(q.recovery_context);
-        recoveryMeta.classList.remove('aq-hidden');
-      } else {
-        recoveryMeta.classList.add('aq-hidden');
-      }
-    }
-    $('#aq-review-explanation').textContent = q.explanation || 'No explanation stored for this question.';
-
-    var prevBtn = $('#aq-btn-review-prev');
-    var nextBtn = $('#aq-btn-review-next');
-
-    if (prevBtn) {
-      prevBtn.disabled = reviewState.questionIndex === 0;
-      prevBtn.textContent = '←';
-    }
-
-    if (nextBtn) {
-      nextBtn.disabled = reviewState.questionIndex === total - 1;
-      nextBtn.textContent = '→';
-    }
-
-    var navCounter = $('#aq-review-nav-counter');
-if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / ' + total;
-  }
-
-  function openSessionReview(session) {
-    if (!session || !session.question_log || !session.question_log.length) return;
-
-    openReviewModal({
-      mode: 'session',
-      badge: 'Session Review',
-      title: 'Session Review',
-      subtitle:
-        formatDateTime(session.ended_at || session.started_at) +
-        ' · Score: ' + (session.correct_answers || 0) + '/' + (session.target_questions || 0),
-      items: session.question_log
-    });
-  }
-
-  function openMistakeReview(reviewData) {
-    if (!reviewData || !reviewData.entries || !reviewData.entries.length) return;
-
-    var lectureTitle = reviewData.lecture && reviewData.lecture.lecture_title
-      ? reviewData.lecture.lecture_title
-      : 'Selected content';
-    var topic = reviewData.topic || 'General';
-    var mistakeCount = reviewData.mistake_count || reviewData.entries.length;
-
-    openReviewModal({
-      mode: 'mistake',
-      badge: 'Mistake Journal',
-      title: 'Mistake Review',
-      subtitle:
-        'Lecture: ' + lectureTitle +
-        ' · Topic: ' + topic +
-        ' · ' + formatMistakeCountLabel(mistakeCount),
-      items: reviewData.entries
-    });
-    var modal = $('#aq-review-modal .aq-modal');
-  if (modal) modal.classList.add('aq-modal-mistake-mode');
-  }
-
-  function closeSessionReview() {
-  var modal = $('#aq-review-modal');
-  if (!modal) return;
-  modal.style.opacity = '0';
-  modal.style.transition = 'opacity .18s ease';
-  setTimeout(function() {
-    modal.classList.add('aq-hidden');
-    modal.style.opacity = '';
-    modal.style.transition = '';
-    document.body.classList.remove('aq-modal-open');
-    reviewState.items = [];
-    reviewState.questionIndex = 0;
-    reviewState.mode = 'session';
-    reviewState.badge = 'Session Review';
-    reviewState.title = 'Session Review';
-    reviewState.subtitle = '—';
-    var m = $('#aq-review-modal .aq-modal');
-    if (m) m.classList.remove('aq-modal-mistake-mode');
-  }, 180);
-}
-
-  function openSessionReviewById(sessionId, triggerBtn) {
-    if (!sessionId) return;
-
-    if (state.sessionReviewCache[sessionId]) {
-      openSessionReview(state.sessionReviewCache[sessionId]);
-      return;
-    }
-
-    var originalLabel = triggerBtn ? triggerBtn.textContent : '';
-    if (triggerBtn) {
-      triggerBtn.disabled = true;
-      triggerBtn.textContent = 'Loading Review…';
-    }
-
-    jQuery.ajax({
-      type: 'POST',
-      url: urlSessionDetail,
-      data: JSON.stringify({
-        selected_course_id: selectedCourseId,
-        session_id: sessionId
-      }),
-      contentType: 'application/json',
-      success: function (data) {
-        if (triggerBtn) {
-          triggerBtn.disabled = false;
-          triggerBtn.textContent = originalLabel || 'Review Session';
-        }
-
-        var session = data && data.success ? data.session : null;
-        if (!session || !session.question_log || !session.question_log.length) {
-          alert('Could not load session review.');
-          return;
-        }
-
-        state.sessionReviewCache[sessionId] = session;
-        openSessionReview(session);
-      },
-      error: function () {
-        if (triggerBtn) {
-          triggerBtn.disabled = false;
-          triggerBtn.textContent = originalLabel || 'Review Session';
-        }
-        alert('Could not load session review.');
-      }
-    });
-  }
-
-  function loadSessionHistory(courseId) {
-    var options = arguments[1] || {};
-    return jQuery.ajax({
-      type: 'POST',
-      url: urlSessionHistory,
-      data: JSON.stringify({
-        selected_course_id: courseId,
-        limit: options.limit || 1,
-        include_questions: false
-      }),
-      contentType: 'application/json',
-      timeout: options.timeout || 0
-    }).then(function (data) {
-      var sessions = (data && data.success) ? (data.sessions || []) : [];
-      if (!options.skipRender) {
-        renderSessionHistory(sessions, {
-          wrap: $('#aq-session-history-list'),
-          empty: $('#aq-session-history-empty'),
-          showReviewButton: false,
-          allowFollowUp: false
-        });
-      }
-      return {
-        available: !!(data && data.success),
-        sessions: sessions
-      };
-    }, function () {
-      if (!options.skipRender) {
-        renderSessionHistory([], {
-          wrap: $('#aq-session-history-list'),
-          empty: $('#aq-session-history-empty'),
-          showReviewButton: false,
-          allowFollowUp: false
-        });
-      }
-      return {
-        available: false,
-        sessions: []
-      };
-    });
-  }
-
-  function loadMistakeJournal(courseId) {
-    var options = arguments[1] || {};
-    return jQuery.ajax({
-      type: 'POST',
-      url: urlMistakeJournal,
-      data: JSON.stringify({
-        selected_course_id: courseId
-      }),
-      contentType: 'application/json',
-      timeout: options.timeout || 0
-    }).then(function (data) {
-      var groups = (data && data.success) ? (data.groups || []) : [];
-      if (!options.skipRender) {
-        renderMistakeJournal(groups);
-      }
-      return {
-        available: !!(data && data.success),
-        groups: groups
-      };
-    }, function () {
-      if (!options.skipRender) {
-        renderMistakeJournal([]);
-      }
-      return {
-        available: false,
-        groups: []
-      };
-    });
-  }
-
-  function loadMistakeReview(lectureKey, topic, triggerBtn) {
-    var originalLabel = triggerBtn ? triggerBtn.textContent : '';
-    if (triggerBtn) {
-      triggerBtn.disabled = true;
-      triggerBtn.textContent = 'Loading…';
-    }
-
-    jQuery.ajax({
-      type: 'POST',
-      url: urlMistakeReview,
-      data: JSON.stringify({
-        selected_course_id: selectedCourseId,
-        lecture_key: lectureKey,
-        topic: topic
-      }),
-      contentType: 'application/json',
-      success: function (data) {
-        if (triggerBtn) {
-          triggerBtn.disabled = false;
-          triggerBtn.textContent = originalLabel || 'Review mistakes';
-        }
-
-        if (!data || !data.success || !data.entries || !data.entries.length) {
-          alert('Could not load mistake review.');
-          return;
-        }
-
-        openMistakeReview(data);
-      },
-      error: function () {
-        if (triggerBtn) {
-          triggerBtn.disabled = false;
-          triggerBtn.textContent = originalLabel || 'Review mistakes';
-        }
-        alert('Could not load mistake review.');
-      }
-    });
-  }
-
-  function loadFullSessionHistory(courseId, origin) {
-    setLoading('Loading session history…');
-    state.historyOrigin = origin || 'dashboard';
-    var backBtn = $('#aq-btn-history-back');
-    if (backBtn) {
-      backBtn.textContent = state.historyOrigin === 'start'
-        ? '← Back to Home'
-        : '← Back to Dashboard';
-    }
-
-    jQuery.ajax({
-      type: 'POST',
-      url: urlSessionHistory,
-      data: JSON.stringify({
-        selected_course_id: courseId,
-        limit: 50,
-        include_questions: true
-      }),
-      contentType: 'application/json',
-      success: function (data) {
-        var labelEl = $('#aq-history-course-label');
-        if (labelEl) {
-          labelEl.textContent = 'Course: ' + (selectedCourseName || courseId || '—');
-        }
-
-        state.historySessions = (data && data.success) ? (data.sessions || []) : [];
-        state.historyPage = 0;
-
-        renderHistoryPage();
-        showScreen('history');
-      },
-      error: function () {
-        state.historySessions = [];
-        state.historyPage = 0;
-        renderHistoryPage();
-        showScreen('history');
-      }
-    });
-  }
-
-  function loadDashboard(origin, courseId, courseName) {
-    state.dashboardOrigin = origin || 'start';
-    if (courseId) selectedCourseId = courseId;
-    if (courseName) selectedCourseName = courseName;
-    state.dashboardLoadToken += 1;
-    state.dashboardModel = null;
-
-    var loadToken = state.dashboardLoadToken;
-    var adaptiveData = {
-      progress: null,
-      recentSessions: [],
-      recentSessionsAvailable: false,
-      mistakeGroups: [],
-      mistakeJournalAvailable: false
-    };
-    var dashboardTopCardsAnimated = false;
-
-    function isStaleDashboardLoad() {
-      return loadToken !== state.dashboardLoadToken;
-    }
-
-    function renderAdaptiveDashboard() {
-      if (isStaleDashboardLoad() || !adaptiveData.progress) return;
-      if (!hasAnyLearnerProgress(adaptiveData.progress)) return;
-
-      var model = buildDashboardModel(
-        adaptiveData.progress,
-        adaptiveData.recentSessions,
-        adaptiveData.mistakeGroups,
-        {
-          recentSessionsAvailable: adaptiveData.recentSessionsAvailable,
-          mistakeJournalAvailable: adaptiveData.mistakeJournalAvailable
-        }
-      );
-
-      state.dashboardModel = model;
-      renderDashboardAdaptiveHeader(model);
-      applyDashboardSectionOrder(model.perspective);
-      if (!dashboardTopCardsAnimated) {
-        scheduleDashboardMicroInteractions({
-          cards: true,
-          mastery: false
-        });
-        dashboardTopCardsAnimated = true;
-      }
-    }
-
-    renderSessionHistory([], {
-      wrap: $('#aq-session-history-list'),
-      empty: $('#aq-session-history-empty'),
-      showReviewButton: false,
-      allowFollowUp: false
-    });
-    renderMistakeJournal([]);
-
+  function loadDashboard(origin) {
+    state.dashboardOrigin = origin;
     setLoading('Loading your progress…');
-    var requests = loadAdaptiveDashboardData(selectedCourseId);
-
-    requests.progress.done(function (data) {
-      if (isStaleDashboardLoad()) return;
-
-      if (!data || !data.success) {
-        state.dashboardLoadToken += 1;
-        alert('Dashboard error: ' + ((data && data.error) ? data.error : 'Unknown'));
-        showScreen(state.dashboardOrigin === 'results' ? 'results' : 'start');
+    Promise.all([
+      post(urlProgress, { selected_course_id: selectedCourseId }),
+      post(urlSessionHistory, { selected_course_id: selectedCourseId, limit: 3, include_questions: false }, 8000),
+      post(urlMistakeJournal, { selected_course_id: selectedCourseId }, 8000)
+    ]).then(function (replies) {
+      if (!replies[0]) {
+        goHomeWithError('Your progress could not be loaded. Please try again.');
         return;
       }
-
-      adaptiveData.progress = data;
-      renderDashboard(data);
-      renderAdaptiveDashboard();
-    }).fail(function (xhr) {
-      if (isStaleDashboardLoad()) return;
-      state.dashboardLoadToken += 1;
-      alert('Could not load progress. HTTP ' + xhr.status);
-      showScreen(state.dashboardOrigin === 'results' ? 'results' : 'start');
+      renderDashboard(buildDashboardModel(
+        replies[0], (replies[1] && replies[1].sessions) || [], (replies[2] && replies[2].groups) || []));
     });
+  }
 
-    requests.recentSessions.done(function (result) {
-      if (isStaleDashboardLoad()) return;
-      adaptiveData.recentSessions = result.sessions || [];
-      adaptiveData.recentSessionsAvailable = !!result.available;
-      renderSessionHistory(adaptiveData.recentSessions.slice(0, 1), {
-        wrap: $('#aq-session-history-list'),
-        empty: $('#aq-session-history-empty'),
-        showReviewButton: false,
-        allowFollowUp: false
+  function lectureOfTopic(topic, items) {
+    return (items || []).filter(function (item) { return normalizeTopicList(item.topics).indexOf(topic) !== -1; })[0] || null;
+  }
+
+  function renderDashboard(model) {
+    var progress = model.progress;
+    var hasProgress = hasAnyLearnerProgress(progress);
+    var facts = [count(progress.session_count || 0, 'session'), count(progress.total_answers || 0, 'answer')];
+    if (typeof progress.overall_accuracy === 'number') facts.push(percentText(progress.overall_accuracy) + ' correct');
+    $('#aq-dashboard-summary').textContent = [selectedCourseName, hasProgress ? facts.join(', ') : ''].filter(Boolean).join(' · ');
+    $('#aq-btn-dashboard-back').textContent = state.dashboardOrigin === 'results' ? 'Back to results' : 'Back to start';
+    showMessage('#aq-dashboard-error', '');
+
+    renderDashboardAdvice(model, hasProgress);
+    $('#aq-dashboard-body').classList.toggle('aq-hidden', !hasProgress);
+
+    var mastery = progress.topic_mastery || {};
+    renderWithMore('#aq-dashboard-topics', '#aq-btn-all-topics', getSortedMasteryTopics(progress, false), 6,
+      'Show all ' + Object.keys(mastery).length + ' topics', function (topic) {
+        var level = Math.round(mastery[topic] * 100);
+        var lecture = lectureOfTopic(topic, progress.content_items);
+        return elementFrom(topicRowHtml(topic, level, null,
+          (lecture && typeof lecture.week === 'number' ? 'Week ' + lecture.week + ' · ' : '') + LEVELS[levelIndex(level)].name + ' questions'));
       });
-      renderAdaptiveDashboard();
-    });
 
-    requests.mistakeGroups.done(function (result) {
-      if (isStaleDashboardLoad()) return;
-      adaptiveData.mistakeGroups = result.groups || [];
-      adaptiveData.mistakeJournalAvailable = !!result.available;
-      renderMistakeJournal(adaptiveData.mistakeGroups);
-      renderAdaptiveDashboard();
+    renderWithMore('#aq-dashboard-mistakes', '#aq-btn-all-mistakes', model.mistakes, 3,
+      'Show all ' + model.mistakes.length + ' topics with mistakes', function (mistake) {
+        var row = elementFrom('<div class="aq-row"><span class="aq-row-text"><strong>' + escapeHtml(mistake.topic) + '</strong>' +
+          '<span>' + formatMistakeCountLabel(mistake.total) + (mistake.latestAt ? ', latest ' + dateText(mistake.latestAt) : '') + '</span></span>' +
+          '<button type="button" class="aq-second-btn aq-small-btn">Review</button></div>');
+        row.querySelector('button').setAttribute('aria-label', 'Review mistakes in ' + mistake.topic);
+        row.querySelector('button').onclick = function () { openMistakes(mistake); };
+        return row;
+      });
+    if (!model.mistakes.length) $('#aq-dashboard-mistakes').innerHTML = '<p class="aq-level-text">No mistakes to review.</p>';
+
+    $('#aq-dashboard-sessions').innerHTML = model.sessions.length
+      ? '<table class="aq-table"><thead><tr><th scope="col">Date</th><th scope="col">Mode</th><th scope="col">Correct</th></tr></thead><tbody>' +
+        model.sessions.map(function (session) {
+          return '<tr><th scope="row">' + dateText(session.ended_at || session.started_at) + '</th><td>' +
+            escapeHtml(getLearnerSessionLabel(session)) + '</td><td>' + sessionScore(session) + '</td></tr>';
+        }).join('') + '</tbody></table>'
+      : '<p class="aq-level-text">No finished sessions yet.</p>';
+    $('#aq-btn-view-all-sessions').classList.toggle('aq-hidden', !model.sessions.length);
+
+    showScreen('dashboard');
+    focusOn('#aq-dashboard-title');
+  }
+
+  function sessionScore(session) {
+    return (session.correct_answers || 0) + ' of ' + (session.target_questions || session.questions_answered || 0);
+  }
+
+  // One suggestion, chosen from the learner's signals: repair, stretch or keep growing.
+  function renderDashboardAdvice(model, hasProgress) {
+    var title = 'Nothing practised yet';
+    var text = 'Your level and mistakes will appear here after your first session.';
+    var label = 'Start practising';
+    var action = goHome;
+
+    if (hasProgress && model.perspective === 'repair' && model.reviewTopic) {
+      var topic = model.reviewTopic;
+      var lecture = lectureOfTopic(topic, model.progress.content_items);
+      var mistakes = model.mistakes.filter(function (mistake) { return mistake.topic === topic; })
+        .reduce(function (sum, mistake) { return sum + mistake.total; }, 0);
+      title = 'Next: ' + topic;
+      text = (topic === model.weakestTopic ? 'Your lowest topic' : 'This topic needs another look') +
+        (mistakes ? ', with ' + formatMistakeCountLabel(mistakes) + ' so far.' : '.');
+      if (lecture) {
+        label = 'Practise now';
+        action = function () {
+          startFocusedFollowUp({ topics: [topic], courseId: selectedCourseId, contentIds: [lecture.id], questionCount: 5 });
+        };
+      }
+    } else if (hasProgress && model.perspective === 'stretch') {
+      title = 'You are ready for harder questions';
+      text = model.strongestTopic + ' is your strongest topic. Choose Challenge for lectures where it is open.';
+      label = 'Choose a lecture';
+    } else if (hasProgress) {
+      title = 'Next: another practice session';
+      text = model.weakestTopic
+        ? model.weakestTopic + ' has the most room to grow.'
+        : 'Regular practice keeps your level moving.';
+    }
+
+    $('#aq-dashboard-next-title').textContent = title;
+    $('#aq-dashboard-next-text').textContent = text;
+    $('#aq-btn-dashboard-next').textContent = label;
+    $('#aq-btn-dashboard-next').onclick = action;
+  }
+
+  function openMistakes(mistake) {
+    setLoading('Loading your mistakes…');
+    post(urlMistakeReview, {
+      selected_course_id: selectedCourseId, lecture_key: mistake.lectureKey, topic: mistake.topic
+    }).then(function (data) {
+      function back() { showScreen('dashboard'); focusOn('#aq-dashboard-title'); }
+      if (data && data.entries && data.entries.length) {
+        openReview(data.entries, 0, back);
+        return;
+      }
+      back();
+      showMessage('#aq-dashboard-error', 'These mistakes could not be loaded. Please try again.');
     });
+  }
+
+  // ── Past sessions ──────────────────────────────────────────────────
+  var HISTORY_PAGE_SIZE = 8;
+
+  function loadFullSessionHistory(origin) {
+    state.historyOrigin = origin;
+    setLoading('Loading your sessions…');
+    post(urlSessionHistory, { selected_course_id: selectedCourseId, limit: 50, include_questions: true }).then(function (data) {
+      state.historySessions = (data && data.sessions) || [];
+      state.historyShown = HISTORY_PAGE_SIZE;
+      showMessage('#aq-history-error', data ? '' : 'Your sessions could not be loaded. Please try again.');
+      $('#aq-btn-history-back').textContent = origin === 'dashboard' ? 'Back to My progress' : 'Back to start';
+      $('#aq-history-summary').textContent = [selectedCourseName, data && !state.historySessions.length ? 'No finished sessions yet' : '']
+        .filter(Boolean).join(' · ');
+      renderHistory();
+      showScreen('history');
+      focusOn('#aq-history-title');
+    });
+  }
+
+  function renderHistory() {
+    var list = $('#aq-history-list');
+    list.innerHTML = '';
+    state.historySessions.slice(0, state.historyShown).forEach(function (session) {
+      var questions = countedQuestions(session);
+      var followUp = getFollowUpContext(session);
+      var best = session.strongest_topic_this_session;
+      var weakest = session.weakest_topic_this_session;
+      var topics = best && weakest && best !== weakest ? 'Best: ' + best + '. Needs practice: ' + weakest + '.' : '';
+      var row = elementFrom('<div class="aq-row aq-row-wide"><span class="aq-row-text">' +
+        '<strong>' + sessionScore(session) + ' correct · ' + escapeHtml(getLearnerSessionLabel(session)) + '</strong>' +
+        '<span>' + dateText(session.ended_at || session.started_at, true) +
+        ((session.selected_content_titles || []).length ? ' · ' + escapeHtml(session.selected_content_titles.join(', ')) : '') + '</span>' +
+        (topics ? '<span>' + escapeHtml(topics) + '</span>' : '') +
+        '</span><span class="aq-row-actions"></span></div>');
+      var actions = row.querySelector('.aq-row-actions');
+      function addAction(label, handler) {
+        var btn = elementFrom('<button type="button" class="aq-second-btn aq-small-btn"></button>');
+        btn.textContent = label;
+        btn.onclick = handler;
+        actions.appendChild(btn);
+      }
+      if (questions.length) {
+        addAction('Review', function () {
+          openReview(questions, 0, function () { showScreen('history'); focusOn('#aq-history-title'); });
+        });
+      }
+      if (followUp) addAction('Practise weak topics', function () { startFocusedFollowUp(followUp); });
+      list.appendChild(row);
+    });
+    $('#aq-btn-history-more').classList.toggle('aq-hidden', state.historySessions.length <= state.historyShown);
+  }
+
+  // ── Review of past questions ───────────────────────────────────────
+  var reviewState = { items: [], index: 0, back: null };
+
+  function openReview(items, index, back) {
+    reviewState = { items: items, index: index || 0, back: back };
+    renderReview();
+    showScreen('review');
+    focusOn('#aq-review-question-text');
+  }
+
+  function moveReview(step) {
+    var next = reviewState.index + step;
+    if (next < 0 || next >= reviewState.items.length) return;
+    reviewState.index = next;
+    renderReview();
+    focusOn('#aq-review-question-text');
+  }
+
+  function closeReview() {
+    if (reviewState.back) reviewState.back();
+  }
+
+  function renderReview() {
+    var question = reviewState.items[reviewState.index];
+    var total = reviewState.items.length;
+    $('#aq-review-counter').textContent = 'Reviewing ' + (reviewState.index + 1) + ' of ' + total;
+    renderSteps('#aq-review-steps', reviewState.index, Math.min(total, 20));
+    $('#aq-review-topic').textContent = question.topic || 'General';
+    $('#aq-review-question-text').textContent = question.question_text || question.question_id || 'This question was not saved.';
+    renderPastOptions($('#aq-review-options'), question.options, question.selected_answer, question.correct_answer);
+    renderVerdict('#aq-review-verdict', '#aq-review-label', !!question.is_correct);
+    $('#aq-review-explanation').textContent = question.explanation || 'No explanation was saved for this question.';
+
+    var context = question.recovery_context || {};
+    var change = typeof question.mastery_change === 'number' ? Math.round(question.mastery_change * 100) : 0;
+    var facts = [
+      ['Difficulty', LEVELS[Math.max(1, Math.min(5, question.difficulty || 3)) - 1].name],
+      ['Time', formatMs(question.time_spent_ms)],
+      ['How sure', { low: 'Not sure', medium: 'Somewhat', high: 'Very sure' }[question.confidence]],
+      ['Level', change ? (change > 0 ? '+' : '−') + Math.abs(change) + '%' : ''],
+      ['Answered', dateText(question.session_ended_at || question.logged_at, true)],
+      ['Guided step', context.guided_recovery_used
+        ? (context.recovery_outcome === 'recovered' ? 'Taken, answered correctly' : 'Taken')
+        : context.worked_example_primer_used ? 'Solved example viewed' : '']
+    ];
+    $('#aq-review-facts').innerHTML = facts.filter(function (fact) { return fact[1] && fact[1] !== '—'; }).map(function (fact) {
+      return '<div><dt>' + fact[0] + '</dt><dd>' + escapeHtml(fact[1]) + '</dd></div>';
+    }).join('');
+
+    $('#aq-btn-review-prev').disabled = reviewState.index === 0;
+    var nextBtn = $('#aq-btn-review-next');
+    var isLast = reviewState.index === total - 1;
+    nextBtn.textContent = isLast ? 'Close review' : 'Next';
+    nextBtn.onclick = isLast ? closeReview : function () { moveReview(1); };
+  }
+
+  // Answer choices that can no longer be changed.
+  function renderPastOptions(wrap, options, chosenKey, correctKey) {
+    wrap.innerHTML = ['A', 'B', 'C', 'D'].filter(function (key) { return options && options[key]; }).map(function (key) {
+      var kind = key === correctKey ? 'correct' : key === chosenKey ? 'incorrect' : 'is-other';
+      var note = key === chosenKey ? 'Your answer' : key === correctKey ? 'Correct answer' : '';
+      return '<div class="aq-opt is-past ' + kind + '"><span class="aq-opt-key">' + key + '</span>' +
+        '<span class="aq-opt-text">' + escapeHtml(options[key]) + '</span><span class="aq-opt-note">' + note + '</span></div>';
+    }).join('');
   }
 
   // ── Session start ───────────────────────────────────────────────────
   function startSessionWithIds(ids, courseId, mode, options) {
     options = options || {};
-    var countInput = $('#aq-question-count');
-    var chosenCount = parseInt(options.questionCount, 10);
-    if (!chosenCount) {
-      chosenCount = countInput ? parseInt(countInput.value, 10) : MAX_Q;
-    }
+    var questionCount = parseInt(options.questionCount, 10) || MAX_Q;
     var focusTopics = normalizeTopicList(options.focusTopics);
     var sessionOrigin = String(options.sessionOrigin || 'standard').toLowerCase();
     var normalizedIds = Array.isArray(ids) ? ids.slice() : [];
@@ -5220,7 +3024,7 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
     jQuery.ajax({
       type: 'POST', url: urlStart,
       data: JSON.stringify({
-        question_count: chosenCount,
+        question_count: questionCount,
         selected_course_id: activeCourseId,
         content_ids: normalizedIds,
         mode: selectedMode,
@@ -5229,28 +3033,19 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
       }),
       contentType: 'application/json',
       success: function (data) {
-        if (data && data.success === false) {
-          if (data.error === 'challenge_not_ready') {
-            alert(data.message || 'Challenge mode is not available for this lecture yet.');
-            updateSetupStepLabels();
-            showScreen('mode');
-            refreshChallengeReadiness();
-            return;
-          }
-          alert((data && data.message) || (data && data.error) || 'Could not start quiz.');
-          updateSetupStepLabels();
-          showScreen('mode');
+        if (!data || data.success === false) {
+          goHomeWithError((data && (data.message || data.error)) || 'The quiz could not start. Please try again.');
           return;
         }
         if (data && data.diagnostic_needed) {
-          state.maxQuestionsCurrent = chosenCount;
+          state.maxQuestionsCurrent = questionCount;
           startDiagnosticFlow(data);
         } else {
-          state.maxQuestionsCurrent = (data && data.max_questions) ? data.max_questions : chosenCount;
+          state.maxQuestionsCurrent = (data && data.max_questions) ? data.max_questions : questionCount;
           renderQuestion(data);
         }
       },
-      error: function () { alert('Could not connect to the quiz backend.'); showScreen('start'); }
+      error: function () { goHomeWithError('The quiz server is not reachable. Please try again.'); }
     });
   }
 
@@ -5275,15 +3070,13 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
       contentType: 'application/json',
       success: function (data) {
         if (!data.success) {
-          alert(data.error || 'Could not generate assessment question.');
-          showScreen('start');
+          goHomeWithError(data.error || 'The next question could not be prepared. Please try again.');
           return;
         }
         renderDiagnosticQuestion(data);
       },
       error: function () {
-        alert('Could not generate assessment question.');
-        showScreen('start');
+        goHomeWithError('The next question could not be prepared. Please try again.');
       }
     });
   }
@@ -5395,8 +3188,7 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
         data: JSON.stringify({}), contentType: 'application/json',
         success: function (result) {
           if (!result.success) {
-            alert(result.error || 'Could not process assessment results.');
-            showScreen('start');
+            goHomeWithError(result.error || 'Your starting level could not be saved. Please try again.');
             return;
           }
 
@@ -5421,8 +3213,7 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
           }
         },
         error: function () {
-          alert('Could not process assessment results.');
-          showScreen('start');
+          goHomeWithError('Your starting level could not be saved. Please try again.');
         }
       });
 
@@ -5434,153 +3225,37 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
   }
 
   function showDiagnosticSummary() {
-    var listEl = $('#aq-diag-results-list');
-    if (listEl) {
-      listEl.innerHTML = '';
-      Object.keys(diagState.summaryPerItem).forEach(function (cid) {
-        var r = diagState.summaryPerItem[cid];
-        var pct = Math.round((r.baseline || 0.5) * 100);
-        var cls = masteryStageClass(r.label || 'Developing');
-
-        // Topic chips
-        var topicHtml = '';
-        var tm = r.topicMasteries || {};
-        Object.keys(tm).forEach(function (topic) {
-          var tpct = Math.round((tm[topic] || 0) * 100);
-          topicHtml +=
-            '<span class="aq-diag-topic-chip">' +
-            escapeHtml(topic) + ' · ' + tpct + '%' +
-            '</span>';
-        });
-
-        var card = document.createElement('div');
-        card.className = 'aq-diag-result-card';
-        card.innerHTML =
-          '<div class="aq-diag-result-info">' +
-          '<div class="aq-diag-result-title">' + escapeHtml(r.title || cid) + '</div>' +
-          '<div class="aq-diag-result-detail">' +
-          r.correct + ' / ' + r.total + ' correct · ' +
-          'Lecture baseline: <strong>' + pct + '%</strong>' +
-          '</div>' +
-          (topicHtml
-            ? '<div class="aq-diag-topics-grid">' + topicHtml + '</div>'
-            : '') +
-          '</div>' +
-          '<span class="aq-diag-result-mastery aq-dash-topic-badge ' + cls + '">' +
-          pct + '% · ' + escapeHtml(r.label) +
-          '</span>';
-
-        listEl.appendChild(card);
-      });
-    }
-
+    $('#aq-diag-results-list').innerHTML = Object.keys(diagState.summaryPerItem).map(function (id) {
+      var lecture = diagState.summaryPerItem[id];
+      var topics = Object.keys(lecture.topicMasteries).map(function (topic) {
+        var level = Math.round(lecture.topicMasteries[topic] * 100);
+        return topicRowHtml(topic, level, null, 'Starts with ' + LEVELS[levelIndex(level)].name.toLowerCase() + ' questions');
+      }).join('');
+      return '<h3 class="aq-section-title">' + escapeHtml(lecture.title) + '</h3>' +
+        '<p class="aq-level-text">' + lecture.correct + ' of ' + lecture.total + ' correct</p>' + topics;
+    }).join('');
     showScreen('diagnostic-results');
-
-    var startBtn = $('#aq-btn-diag-start');
-    var homeBtn = $('#aq-btn-diag-home');
-
-    if (startBtn) {
-      startBtn.onclick = function () {
-        finalizeDiagnosticSession();
-      };
-    }
-
-    if (homeBtn) {
-      homeBtn.onclick = function () {
-        showScreen('start');
-      };
-    }
+    focusOn('#aq-diag-results-title');
   }
 
   function finalizeDiagnosticSession() {
-    setLoading('Starting your personalised quiz…');
-    jQuery.ajax({
-      type: 'POST', url: urlFinalizeSession,
-      data: JSON.stringify({}), contentType: 'application/json',
-      success: function (data) {
-        if (!data.success) {
-          if (data.error === 'challenge_not_ready') {
-            alert(data.message || 'Challenge mode is not available for this lecture yet.');
-            updateSetupStepLabels();
-            showScreen('mode');
-            refreshChallengeReadiness();
-            return;
-          }
-          alert(data.message || data.error || 'Could not start quiz. Please try again.');
-          showScreen('start');
-          return;
-        }
-        if (data.question) {
-          // finalize returned first question directly
-          renderQuestion({
-            success: true,
-            question: data.question,
-            questions_seen: 0,
-            max_questions: data.max_questions || state.maxQuestionsCurrent,
-          });
-        } else {
-          // fallback: fetch first question
-          setLoading('Generating your first question…');
-          jQuery.ajax({
-            type: 'POST',
-            url: runtime.handlerUrl(element, 'get_question'),
-            data: JSON.stringify({}), contentType: 'application/json',
-            success: function (qData) { renderQuestion(qData); },
-            error: function () { alert('Could not load question.'); showScreen('start'); }
-          });
-        }
-      },
-      error: function () { alert('Could not start quiz.'); showScreen('start'); }
+    setLoading('Preparing your quiz…');
+    post(urlFinalizeSession).then(function (data) {
+      if (!data) {
+        goHomeWithError('The quiz could not start. Your starting level is saved, so you can start again from here.');
+      } else if (data.question) {
+        renderQuestion({
+          success: true, question: data.question, questions_seen: 0,
+          max_questions: data.max_questions || state.maxQuestionsCurrent
+        });
+      } else {
+        loadNextQuestion();
+      }
     });
   }
 
-  // ── Wire buttons ────────────────────────────────────────────────────
-  var startBtn = $('#aq-btn-start');
-  if (startBtn) startBtn.onclick = function () { pickerMode = 'quiz'; loadCoursePicker(); };
-
-  var helpBtn = $('#aq-btn-help');
-  if (helpBtn) helpBtn.onclick = function () { showScreen('help'); };
-
-  ['#aq-btn-help-back', '#aq-btn-help-back-bottom'].forEach(function (sel) {
-    var btn = $(sel);
-    if (btn) btn.onclick = function () { showScreen('start'); };
-  });
-
-  var retryBtn = $('#aq-btn-retry');
-  if (retryBtn) retryBtn.onclick = function () { pickerMode = 'quiz'; loadCoursePicker(); };
-
-  var progressBtn = $('#aq-btn-progress');
-  if (progressBtn) progressBtn.onclick = function () { loadDashboard('results', selectedCourseId, selectedCourseName); };
-
-  var backResultsBtn = $('#aq-btn-back-results');
-  if (backResultsBtn) backResultsBtn.onclick = function () {
-    if (state.dashboardOrigin === 'results') {
-      showScreen('results');
-    } else {
-      goHome();
-    }
-  };
-
-  var timeThinkingBtn = $('#aq-time-thinking');
-  if (timeThinkingBtn) timeThinkingBtn.onclick = function () { handleTimeContextChoice('thinking'); };
-
-  var timeDistractedBtn = $('#aq-time-distracted');
-  if (timeDistractedBtn) timeDistractedBtn.onclick = function () { handleTimeContextChoice('distracted'); };
-
-  var timeSkipBtn = $('#aq-time-skip');
-  if (timeSkipBtn) timeSkipBtn.onclick = function () { handleTimeContextChoice('unknown'); };
-
-  ['low', 'medium', 'high'].forEach(function (level) {
-    var chip = $('#aq-confidence-' + level);
-    if (chip) {
-      chip.onclick = function () { setConfidenceSelection(level); };
-    }
-  });
-
-  $('#aq-btn-check').onclick = sendChosenAnswer;
-  $('#aq-diag-btn-check').onclick = sendDiagnosticAnswer;
-  $('#aq-btn-leave').onclick = goHome;
-
+  // ── Buttons and keys ───────────────────────────────────────────────
+  element.querySelectorAll('[data-aq-home]').forEach(function (btn) { btn.onclick = goHome; });
   settingsButtons().forEach(function (btn) {
     btn.onclick = function (event) {
       event.stopPropagation();
@@ -5588,414 +3263,71 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
       else openSettings();
     };
   });
-  $('#aq-btn-settings-close').onclick = function () { closeSettings(true); };
+
+  var clicks = {
+    '#aq-btn-start-retry': function () { loadStart(); },
+    '#aq-btn-select-all': toggleAllLectures,
+    '#aq-btn-resume': resumeSession,
+    '#aq-btn-progress-start': function () { loadDashboard('start'); },
+    '#aq-btn-history-start': function () { loadFullSessionHistory('start'); },
+    '#aq-btn-help': function () { showScreen('help'); focusOn('#aq-help-title'); },
+    '#aq-btn-settings-close': function () { closeSettings(true); },
+    '#aq-btn-check': sendChosenAnswer,
+    '#aq-btn-leave': goHome,
+    '#aq-time-thinking': function () { handleTimeContextChoice('thinking'); },
+    '#aq-time-distracted': function () { handleTimeContextChoice('distracted'); },
+    '#aq-time-skip': function () { handleTimeContextChoice('unknown'); },
+    '#aq-confidence-low': function () { setConfidenceSelection('low'); },
+    '#aq-confidence-medium': function () { setConfidenceSelection('medium'); },
+    '#aq-confidence-high': function () { setConfidenceSelection('high'); },
+    '#aq-diag-btn-check': sendDiagnosticAnswer,
+    '#aq-btn-diag-start': finalizeDiagnosticSession,
+    '#aq-btn-worked-example-continue': handleContinueFromWorkedExample,
+    '#aq-btn-worked-example-practice': handlePracticeRecoveryStep,
+    '#aq-btn-progress': function () { loadDashboard('results'); },
+    '#aq-btn-retry': goHome,
+    '#aq-btn-dashboard-back': function () {
+      if (state.dashboardOrigin !== 'results') { goHome(); return; }
+      showScreen('results');
+      focusOn('#aq-results-title');
+    },
+    '#aq-btn-view-all-sessions': function () { loadFullSessionHistory('dashboard'); },
+    '#aq-btn-history-back': function () {
+      if (state.historyOrigin === 'dashboard') loadDashboard(state.dashboardOrigin);
+      else goHome();
+    },
+    '#aq-btn-history-more': function () { state.historyShown += HISTORY_PAGE_SIZE; renderHistory(); },
+    '#aq-btn-review-prev': function () { moveReview(-1); },
+    '#aq-btn-review-close': closeReview
+  };
+  Object.keys(clicks).forEach(function (sel) { $(sel).onclick = clicks[sel]; });
+
+  $('#aq-course').onchange = changeCourse;
+  $('#aq-find-text').oninput = renderLectures;
+  $('#aq-content-list').onchange = changeLectures;
+  $('#aq-start-form').onsubmit = submitStart;
+  $('#aq-start-form').addEventListener('change', function (event) {
+    if (event.target.name === 'mode') {
+      startState.modeTouched = true;
+      selectedMode = event.target.value;
+    }
+    if (event.target.name === 'count') updateStart();
+  });
+
   $('#aq-settings').addEventListener('change', saveSettings);
   $('#aq-settings').addEventListener('submit', function (event) { event.preventDefault(); });
   $('#aq-settings').addEventListener('keydown', function (event) {
     if (event.key === 'Escape') closeSettings(true);
   });
-
-  var workedContinueBtn = $('#aq-btn-worked-example-continue');
-  if (workedContinueBtn) workedContinueBtn.onclick = handleContinueFromWorkedExample;
-
-  var workedPracticeBtn = $('#aq-btn-worked-example-practice');
-  if (workedPracticeBtn) workedPracticeBtn.onclick = handlePracticeRecoveryStep;
-
   element.addEventListener('click', function (event) {
     if (!$('#aq-settings').contains(event.target)) closeSettings();
   });
 
-  var dashRetryBtn = $('#aq-btn-dashboard-retry');
-  if (dashRetryBtn) dashRetryBtn.onclick = function () { pickerMode = 'quiz'; loadCoursePicker(); };
-
-  var progressStartBtn = $('#aq-btn-progress-start');
-  if (progressStartBtn) progressStartBtn.onclick = function () { pickerMode = 'progress'; loadCoursePicker(); };
-
-  var historyStartBtn = $('#aq-btn-history-start');
-  if (historyStartBtn) historyStartBtn.onclick = function () { pickerMode = 'history'; loadCoursePicker(); };
-
-  [
-    '#aq-btn-results-home',
-    '#aq-btn-course-home',
-    '#aq-btn-content-home',
-    '#aq-btn-mode-home',
-    '#aq-btn-dashboard-home',
-    '#aq-btn-history-home'
-  ].forEach(function (sel) {
-    var btn = $(sel);
-    if (btn) {
-      btn.onclick = function () {
-        goHome();
-      };
-    }
+  $('#aq-screen-review').addEventListener('keydown', function (event) {
+    if (event.key === 'ArrowLeft') moveReview(-1);
+    else if (event.key === 'ArrowRight') moveReview(1);
+    else if (event.key === 'Escape') closeReview();
   });
-
-  var courseBackBtn = $('#aq-btn-course-back');
-  if (courseBackBtn) courseBackBtn.onclick = function () {
-    closeResumePrompt();
-    goHome();
-  };
-
-  var courseContinueBtn = $('#aq-btn-course-continue');
-  if (courseContinueBtn) {
-    courseContinueBtn.onclick = function () {
-      var checked = element.querySelector('#aq-course-list input[type=radio]:checked');
-      if (!checked) { alert('Please select a course.'); return; }
-      selectedCourseId = checked.value;
-      selectedCourseName = checked.getAttribute('data-course-name') || checked.value;
-      if (pickerMode === 'progress') loadDashboard('start', selectedCourseId, selectedCourseName);
-      else if (pickerMode === 'history') loadFullSessionHistory(selectedCourseId, 'start');
-      else checkForResumableSession();
-    };
-  }
-
-  var resumeContinueBtn = $('#aq-btn-resume-continue');
-  if (resumeContinueBtn) {
-    resumeContinueBtn.onclick = function () {
-      var session = state.resumePromptSession;
-      if (!session || state.resumeActionPending) return;
-
-      state.resumeActionPending = true;
-      resumeContinueBtn.disabled = true;
-      resumeContinueBtn.textContent = 'Continuing…';
-      var startNewBtn = $('#aq-btn-resume-start-new');
-      if (startNewBtn) startNewBtn.disabled = true;
-
-      jQuery.ajax({
-        type: 'POST',
-        url: urlResumeSession,
-        data: JSON.stringify({
-          selected_course_id: selectedCourseId,
-          session_id: session.session_id
-        }),
-        contentType: 'application/json',
-        success: function (data) {
-          if (!data || !data.success || !data.question) {
-            state.resumeActionPending = false;
-            if (startNewBtn) startNewBtn.disabled = false;
-            resumeContinueBtn.disabled = false;
-            resumeContinueBtn.textContent = 'Continue Previous Quiz';
-            alert((data && data.error) || 'Could not resume previous quiz.');
-            closeResumePrompt();
-            continueAfterCourseSelection();
-            return;
-          }
-
-          selectedMode = data.selected_mode || selectedMode;
-          selectedContentIds = Array.isArray(data.selected_content_ids) ? data.selected_content_ids.slice() : [];
-          if (typeof data.questions_seen === 'number') state.questionsSeenSoFar = data.questions_seen;
-          if (typeof data.session_score === 'number') state.sessionScore = data.session_score;
-          if (data.max_questions) state.maxQuestionsCurrent = data.max_questions;
-          closeResumePrompt();
-          renderQuestion(data);
-        },
-        error: function () {
-          state.resumeActionPending = false;
-          if (startNewBtn) startNewBtn.disabled = false;
-          resumeContinueBtn.disabled = false;
-          resumeContinueBtn.textContent = 'Continue Previous Quiz';
-          alert('Could not resume previous quiz.');
-          closeResumePrompt();
-          continueAfterCourseSelection();
-        }
-      });
-    };
-  }
-
-  var resumeStartNewBtn = $('#aq-btn-resume-start-new');
-  if (resumeStartNewBtn) {
-    resumeStartNewBtn.onclick = function () {
-      var session = state.resumePromptSession;
-      if (!session || state.resumeActionPending) return;
-
-      state.resumeActionPending = true;
-      resumeStartNewBtn.disabled = true;
-      resumeStartNewBtn.textContent = 'Starting New…';
-      var continueBtn = $('#aq-btn-resume-continue');
-      if (continueBtn) continueBtn.disabled = true;
-
-      jQuery.ajax({
-        type: 'POST',
-        url: urlRetireResumableSession,
-        data: JSON.stringify({
-          selected_course_id: selectedCourseId,
-          session_id: session.session_id
-        }),
-        contentType: 'application/json',
-        success: function (data) {
-          if (!data || !data.success) {
-            state.resumeActionPending = false;
-            resumeStartNewBtn.disabled = false;
-            resumeStartNewBtn.textContent = 'Start a New Quiz';
-            if (continueBtn) continueBtn.disabled = false;
-            alert((data && data.error) || 'Could not start a new quiz right now.');
-            return;
-          }
-
-          closeResumePrompt();
-          continueAfterCourseSelection();
-        },
-        error: function () {
-          state.resumeActionPending = false;
-          resumeStartNewBtn.disabled = false;
-          resumeStartNewBtn.textContent = 'Start a New Quiz';
-          if (continueBtn) continueBtn.disabled = false;
-          alert('Could not start a new quiz right now.');
-        }
-      });
-    };
-  }
-
-  var contentBackBtn = $('#aq-btn-content-back');
-  if (contentBackBtn) contentBackBtn.onclick = function () {
-    if (state.singleCourseFlow) {
-      goHome();
-    } else {
-      showScreen('course');
-    }
-  };
-
-  var contentStartBtn = $('#aq-btn-content-start');
-  if (contentStartBtn) {
-    contentStartBtn.onclick = function () {
-      var checked = element.querySelectorAll('#aq-content-list input[type=checkbox]:checked');
-      selectedContentIds = Array.from(checked).map(function (cb) { return cb.value; });
-
-      if (selectedContentIds.length === 0) {
-        alert('Please select at least one content item.');
-        return;
-      }
-
-      state.modeTouchedByUser = false;
-      state.modeFraming = null;
-      state.diagnosticRequired = {
-        required: false,
-        reason: '',
-        affectedCount: 0,
-        selectedCount: selectedContentIds.length
-      };
-      updateSetupStepLabels();
-      showScreen('mode');
-      refreshChallengeReadiness();
-    };
-  }
-
-  var modeBackBtn = $('#aq-btn-mode-back');
-  if (modeBackBtn) {
-    modeBackBtn.onclick = function () {
-      updateSetupStepLabels();
-      showScreen('content');
-    };
-  }
-
-  var modeStartBtn = $('#aq-btn-mode-start');
-  if (modeStartBtn) {
-    modeStartBtn.onclick = function () {
-      if (!selectedContentIds || selectedContentIds.length === 0) {
-        alert('Please select at least one content item.');
-        updateSetupStepLabels();
-        showScreen('content');
-        return;
-      }
-
-      if (selectedMode === 'challenge' && !state.challengeReadiness.ready) {
-        alert(state.challengeReadiness.message || 'Challenge mode is not available for this lecture yet.');
-        refreshChallengeReadiness();
-        return;
-      }
-
-      startSessionWithIds(selectedContentIds, selectedCourseId, selectedMode || 'normal_practice');
-    };
-  }
-
-  var viewAllSessionsBtn = $('#aq-btn-view-all-sessions');
-  if (viewAllSessionsBtn) {
-    viewAllSessionsBtn.onclick = function () {
-      loadFullSessionHistory(selectedCourseId, 'dashboard');
-    };
-  }
-
-  var historyBackBtn = $('#aq-btn-history-back');
-  if (historyBackBtn) {
-    historyBackBtn.onclick = function () {
-      if (state.historyOrigin === 'start') {
-        goHome();
-      } else {
-        showScreen('dashboard');
-      }
-    };
-  }
-
-  var historyRetryBtn = $('#aq-btn-history-retry');
-  if (historyRetryBtn) {
-    historyRetryBtn.onclick = function () {
-      pickerMode = 'quiz';
-      loadCoursePicker();
-    };
-  }
-
-  var reviewCloseBtn = $('#aq-btn-review-close');
-  if (reviewCloseBtn) {
-    reviewCloseBtn.onclick = closeSessionReview;
-  }
-
-  var reviewPrevBtn = $('#aq-btn-review-prev');
-  if (reviewPrevBtn) {
-    reviewPrevBtn.onclick = function () {
-      if (!getReviewItems().length) return;
-      if (reviewState.questionIndex > 0) {
-        reviewState.questionIndex -= 1;
-        renderReviewQuestion();
-      }
-    };
-  }
-
-  var reviewNextBtn = $('#aq-btn-review-next');
-  if (reviewNextBtn) {
-    reviewNextBtn.onclick = function () {
-      var items = getReviewItems();
-      if (!items.length) return;
-      if (reviewState.questionIndex < items.length - 1) {
-        reviewState.questionIndex += 1;
-        renderReviewQuestion();
-      }
-    };
-  }
-
-  var historyPrevBtn = $('#aq-btn-history-prev');
-  if (historyPrevBtn) {
-    historyPrevBtn.onclick = function () {
-      if (state.historyPage > 0) {
-        state.historyPage -= 1;
-        renderHistoryPage();
-      }
-    };
-  }
-
-  var historyNextBtn = $('#aq-btn-history-next');
-  if (historyNextBtn) {
-    historyNextBtn.onclick = function () {
-      var totalPages = Math.ceil(state.historySessions.length / state.historyPageSize);
-      if (state.historyPage < totalPages - 1) {
-        state.historyPage += 1;
-        renderHistoryPage();
-      }
-    };
-  }
-
-  var historyPrevBottomBtn = $('#aq-btn-history-prev-bottom');
-  if (historyPrevBottomBtn) {
-    historyPrevBottomBtn.onclick = function () {
-      if (state.historyPage > 0) {
-        state.historyPage -= 1;
-        renderHistoryPage();
-      }
-    };
-  }
-
-  var historyNextBottomBtn = $('#aq-btn-history-next-bottom');
-  if (historyNextBottomBtn) {
-    historyNextBottomBtn.onclick = function () {
-      var totalPages = Math.ceil(state.historySessions.length / state.historyPageSize);
-      if (state.historyPage < totalPages - 1) {
-        state.historyPage += 1;
-        renderHistoryPage();
-      }
-    };
-  }
-
-  document.addEventListener('keydown', function (e) {
-    var modal = $('#aq-review-modal');
-    if (!modal || modal.classList.contains('aq-hidden')) return;
-
-    if (e.key === 'Escape') {
-      closeSessionReview();
-    } else if (e.key === 'ArrowLeft') {
-      if (reviewState.questionIndex > 0) {
-        reviewState.questionIndex -= 1;
-        renderReviewQuestion();
-      }
-    } else if (e.key === 'ArrowRight') {
-      var items = getReviewItems();
-      if (items.length &&
-        reviewState.questionIndex < items.length - 1) {
-        reviewState.questionIndex += 1;
-        renderReviewQuestion();
-      }
-    }
-  });
-
-  (function() {
-  var helpTotal = 7;
-  var helpCur = 0;
-  var helpDotsWrap = $('#aq-help-dots');
-  var helpDots = [];
-
-  if (!helpDotsWrap) return;
-
-  for (var i = 0; i < helpTotal; i++) {
-    var d = document.createElement('button');
-    d.className = 'aq-help-dot' + (i === 0 ? ' active' : '');
-    d.setAttribute('aria-label', 'Go to step ' + (i + 1));
-    d.setAttribute('type', 'button');
-    d.setAttribute('data-index', String(i));
-    helpDotsWrap.appendChild(d);
-    helpDots.push(d);
-  }
-
-  helpDotsWrap.addEventListener('click', function(e) {
-    var btn = e.target.closest('.aq-help-dot');
-    if (!btn) return;
-    helpGoTo(parseInt(btn.getAttribute('data-index'), 10));
-  });
-
-  function helpGoTo(n) {
-    var prevCard = element.querySelector('#aq-help-step-' + helpCur);
-    if (prevCard) prevCard.classList.remove('active');
-    helpDots[helpCur].classList.remove('active');
-    helpCur = n;
-    var nextCard = element.querySelector('#aq-help-step-' + helpCur);
-    if (nextCard) {
-      nextCard.classList.remove('active');
-      void nextCard.offsetWidth;
-      nextCard.classList.add('active');
-    }
-    helpDots[helpCur].classList.add('active');
-
-    var fill = $('#aq-help-progress-fill');
-    var label = $('#aq-help-progress-label');
-    if (fill) fill.style.width = (((helpCur + 1) / helpTotal) * 100) + '%';
-    if (label) label.textContent = (helpCur + 1) + ' of ' + helpTotal;
-
-    var prevBtn = $('#aq-help-btn-prev');
-    var nextBtn = $('#aq-help-btn-next');
-    if (prevBtn) prevBtn.disabled = helpCur === 0;
-    if (nextBtn) {
-      nextBtn.textContent = helpCur === helpTotal - 1 ? 'Got it ✓' : 'Next →';
-    }
-  }
-
-  helpGoTo(0);
-
-  var helpPrevBtn = $('#aq-help-btn-prev');
-  var helpNextBtn = $('#aq-help-btn-next');
-
-  if (helpPrevBtn) {
-    helpPrevBtn.addEventListener('click', function() {
-      if (helpCur > 0) helpGoTo(helpCur - 1);
-    });
-  }
-
-  if (helpNextBtn) {
-    helpNextBtn.addEventListener('click', function() {
-      if (helpCur < helpTotal - 1) {
-        helpGoTo(helpCur + 1);
-      } else {
-        goHome();
-      }
-    });
-  }
-})();
 
   // A to D choose an answer. Not with Ctrl, Cmd or Alt, so copying text (Ctrl+C) stays copying.
   document.addEventListener('keydown', function (e) {
@@ -6013,9 +3345,17 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
     });
   });
 
-  // ── Init ────────────────────────────────────────────────────────────
+  // ── First view ─────────────────────────────────────────────────────
+  $('#aq-start-title').textContent = DISPLAY_NAME;
+  element.querySelectorAll('#aq-start-form input[name="count"]').forEach(function (input) {
+    input.checked = parseInt(input.value, 10) === MAX_Q;
+  });
+  if (!element.querySelector('#aq-start-form input[name="count"]:checked')) {
+    element.querySelector('#aq-start-form input[name="count"][value="10"]').checked = true;
+  }
+  applyAppearance();
+  // The page's own dark switch changes a class, so follow it while the quiz is open.
+  new MutationObserver(applyAppearance).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   showScreen('start');
-  initModePicker();
-  var titleEl = element.querySelector('.aq-hero-title');
-  if (titleEl) titleEl.textContent = DISPLAY_NAME;
+  loadStart();
 }

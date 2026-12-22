@@ -148,19 +148,22 @@ def test_level_in_the_topic_reaches_the_browser_with_the_question(call, backend)
 
 
 def test_settings_start_with_defaults_and_are_kept(call, block):
-    assert block._settings() == {"answer_mode": "check", "ask_confidence": True}
-    reply = call("save_settings", answer_mode="instant", ask_confidence=False)
-    assert reply == {"success": True, "settings": {"answer_mode": "instant", "ask_confidence": False}}
+    assert block._settings() == {"answer_mode": "check", "ask_confidence": True, "appearance": "auto"}
+    reply = call("save_settings", answer_mode="instant", ask_confidence=False, appearance="dark")
+    assert reply == {"success": True, "settings": {
+        "answer_mode": "instant", "ask_confidence": False, "appearance": "dark"}}
     assert block._settings() == reply["settings"]
 
 
 def test_unknown_or_broken_settings_are_ignored(call, block):
-    call("save_settings", answer_mode="hack", ask_confidence="yes", extra=1)
-    assert block._settings() == {"answer_mode": "check", "ask_confidence": True}
+    call("save_settings", answer_mode="hack", ask_confidence="yes", appearance="pink", extra=1)
+    assert block._settings() == {"answer_mode": "check", "ask_confidence": True, "appearance": "auto"}
 
 
 def test_page_gets_the_settings_and_no_outside_fonts(call, block):
     call("save_settings", answer_mode="instant")
     fragment = block.student_view()
     assert fragment.json_init_args["settings"]["answer_mode"] == "instant"
-    assert "fonts.googleapis.com" not in fragment.content
+    page = fragment.content + "".join(resource.data for resource in fragment.resources)
+    assert "googleapis" not in page and "jsdelivr" not in page
+    assert "alert(" not in page
