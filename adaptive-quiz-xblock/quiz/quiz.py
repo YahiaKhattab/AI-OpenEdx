@@ -7,9 +7,10 @@ All mastery, IRT, and difficulty live in MongoDB via the FastAPI backend.
 
 import json
 import logging
-import pkg_resources
 import requests
+from importlib.resources import files
 from urllib.parse import quote
+from uuid import uuid4
 
 from xblock.core import XBlock
 from xblock.fields import Scope, Integer, String, Boolean
@@ -20,7 +21,9 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Default FastAPI backend URL — can override in Studio
 # ---------------------------------------------------------------------------
-DEFAULT_BACKEND_URL = "http://localhost:8100"
+# The LMS calls this address from inside its container, where "localhost" is the
+# container itself. host.docker.internal is the computer that runs Docker Desktop.
+DEFAULT_BACKEND_URL = "http://host.docker.internal:8100"
 
 QUESTION_GENERATE_TIMEOUT = 120
 DIAGNOSTIC_GENERATE_TIMEOUT = 120
@@ -28,6 +31,10 @@ SIMILAR_QUESTION_TIMEOUT = 120
 SESSION_START_TIMEOUT = 60
 ANSWER_SUBMIT_TIMEOUT = 45
 CONCEPT_BRIDGE_TIMEOUT = 45
+
+# Never sent to the browser until the learner has answered.
+ANSWER_FIELDS = ("correct_answer", "explanation")
+ANSWER_FIRST = {"success": False, "error": "Please answer the question first."}
 
 
 class AdaptiveQuizXBlock(XBlock):
@@ -91,6 +98,8 @@ help="Default fallback course identifier used if no learner-selected course is a
     current_topic = String(default="", scope=Scope.user_state)
     current_difficulty = Integer(default=3, scope=Scope.user_state)
     current_question_json = String(default="", scope=Scope.user_state)
+    # Result shown for the current question. Empty until it has been answered.
+    current_result_json = String(default="", scope=Scope.user_state)
     session_topics_json = String(default="", scope=Scope.user_state)
     session_source_text = String(default="", scope=Scope.user_state)
     session_target_questions = Integer(default=0, scope=Scope.user_state)
@@ -196,9 +205,24 @@ help="Default fallback course identifier used if no learner-selected course is a
 
     def resource_string(self, path):
         """Return the contents of a static resource file."""
-        data = pkg_resources.resource_string(__name__, path)
-        return data.decode("utf8")
+        return files(__package__).joinpath(path).read_text(encoding="utf-8")
     
+    def _current_question(self):
+        """The question on the learner's screen, including its answer."""
+        return json.loads(self.current_question_json) if self.current_question_json else {}
+
+    def _show_question(self, question):
+        """Make this the current question and return the version the browser may see."""
+        question = {**question, "question_uid": uuid4().hex}
+        self.current_question_json = json.dumps(question)
+        self.current_result_json = ""
+        return {key: value for key, value in question.items() if key not in ANSWER_FIELDS}
+
+    def _record_result(self, result):
+        """Remember the result, so answering the same question again changes nothing."""
+        self.current_result_json = json.dumps(result)
+        return result
+
     def _active_course_id(self):
         """Use the learner-selected course if available, otherwise fall back to Studio default."""
         return self.selected_course_id or self.course_id
@@ -709,7 +733,7 @@ help="Default fallback course identifier used if no learner-selected course is a
         <div class="aqs-field">
         <label class="aqs-label">Backend URL</label>
         <input type="text" name="backend_url" class="aqs-input" value="{self.backend_url}">
-        <span class="aqs-hint">Example: http://localhost:8100</span>
+        <span class="aqs-hint">Example: http://host.docker.internal:8100</span>
         </div>
 
         <div class="aqs-field">
@@ -1626,11 +1650,11 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         self.selected_session_origin = resp.get("session_origin", self.selected_session_origin)
         self.current_difficulty = int(resp.get("current_difficulty", 3) or 3)
         self.current_topic = resp.get("next_topic") or resp["question"].get("topic", "")
-        self.current_question_json = json.dumps(resp["question"])
+        question = self._show_question(resp["question"])
 
         return {
             "success": True,
-            "question": resp["question"],
+            "question": question,
             "questions_seen": self.questions_seen,
             "session_score": self.session_score,
             "max_questions": self.session_target_questions,
@@ -1679,12 +1703,12 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         if not resp or not resp.get("success"):
             return {"success": False, "error": "Could not generate diagnostic question."}
 
-        self.current_question_json = json.dumps(resp["question"])
-        self.current_topic = resp.get("topic") or resp["question"].get("topic", "")
+        question = self._show_question(resp["question"])
+        self.current_topic = resp.get("topic") or question.get("topic", "")
 
         return {
             "success": True,
-            "question": resp["question"],
+            "question": question,
             "question_index": q_index,
             "total_questions": resp.get("total_questions", target_questions),
             "coverage_goal": resp.get("coverage_goal"),
@@ -1705,9 +1729,11 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         No mastery update here — results are batched and sent in complete_diagnostic_item.
         """
         selected  = data.get("selected_answer", "")
-        question  = json.loads(self.current_question_json) if self.current_question_json else {}
+        question  = self._current_question()
         if not question:
             return {"success": False, "error": "No active diagnostic question."}
+        if self.current_result_json:
+            return json.loads(self.current_result_json)
 
         is_correct    = selected == question.get("correct_answer", "")
         time_spent_ms = int(data.get("time_spent_ms", 15000))
@@ -1737,7 +1763,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         if not last_q_for_item:
             self.diagnostic_question_index += 1
 
-        return {
+        return self._record_result({
             "success":                True,
             "is_correct":             is_correct,
             "correct_answer":         question.get("correct_answer", ""),
@@ -1748,7 +1774,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             "total_items":            len(items),
             "last_question_for_item": last_q_for_item,
             "last_item":              last_item,
-        }
+        })
 
 
     @XBlock.json_handler
@@ -1856,12 +1882,12 @@ window.aqsToggleActive = function(contentId, nextActive) {{
 
         first_q = resp.get("first_question", {})
         if first_q and first_q.get("success") and first_q.get("question"):
-            self.current_question_json = json.dumps(first_q["question"])
-            self.current_topic         = first_q["question"].get("topic", self.current_topic)
-            self.current_difficulty    = first_q["question"].get("difficulty", self.current_difficulty)
+            question = self._show_question(first_q["question"])
+            self.current_topic         = question.get("topic", self.current_topic)
+            self.current_difficulty    = question.get("difficulty", self.current_difficulty)
             return {
                 "success": True,
-                "question": first_q["question"],
+                "question": question,
                 "questions_seen": 0,
                 "max_questions": self.session_target_questions or self.max_questions,
                 "current_difficulty": self.current_difficulty,
@@ -1880,35 +1906,46 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         3. Tell the frontend whether the session is complete.
         """
         selected = data.get("selected_answer", "")
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        question = self._current_question()
 
         if not question:
             return {"success": False, "error": "No active question found."}
+        if self.current_result_json:
+            return json.loads(self.current_result_json)
 
         student_id = self._student_id()
         time_spent_ms = int(data.get("time_spent_ms", 15000))
         time_context = data.get("time_context")
         confidence = data.get("confidence")
 
-        submit_resp = self._api("/api/quiz/submit", payload={
-        "student_id": student_id,
-        "course_id": self._active_course_id(),
-        "question_id": question.get("question", "")[:80],
-        "question_text": question.get("question", ""),
-        "options": question.get("options", {}),
-        "explanation": question.get("explanation", ""),
-        "selected_answer": selected,
-        "correct_answer": question.get("correct_answer", ""),
-        "topic": self.current_topic,
-        "difficulty": self.current_difficulty,
-        "time_spent_ms": time_spent_ms,
-        "time_context": time_context,
-        "confidence": confidence,
-        "session_id": self.active_session_id or None,
-        },timeout=ANSWER_SUBMIT_TIMEOUT,)
+        submit_resp = self._api(
+            "/api/quiz/submit",
+            payload={
+                "student_id": student_id,
+                "course_id": self._active_course_id(),
+                "question_uid": question.get("question_uid"),
+                "question_id": question.get("question", "")[:80],
+                "question_text": question.get("question", ""),
+                "options": question.get("options", {}),
+                "explanation": question.get("explanation", ""),
+                "selected_answer": selected,
+                "correct_answer": question.get("correct_answer", ""),
+                "topic": question.get("topic", self.current_topic),
+                "difficulty": question.get("difficulty", self.current_difficulty),
+                "time_spent_ms": time_spent_ms,
+                "time_context": time_context,
+                "confidence": confidence,
+                "session_id": self.active_session_id or None,
+            },
+            timeout=ANSWER_SUBMIT_TIMEOUT,
+            return_error_payload=True,
+        )
 
-        if not submit_resp:
-            return {"success": False, "error": "Could not reach quiz backend."}
+        if not submit_resp or submit_resp.get("success") is False:
+            return {
+                "success": False,
+                "error": (submit_resp or {}).get("error", "Could not reach quiz backend."),
+            }
 
         is_correct = submit_resp.get("is_correct", False)
         if is_correct:
@@ -1932,7 +1969,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
                 "max_value": 1.0,
             })
 
-        return {
+        return self._record_result({
             "success": True,
             "is_correct": is_correct,
             "correct_answer": question.get("correct_answer", ""),
@@ -1968,14 +2005,16 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             "recovery_message": submit_resp.get("recovery_message"),
             "recovery_reason": submit_resp.get("recovery_reason"),
             "recovery_topic": submit_resp.get("recovery_topic"),
-        }
+        })
 
     @XBlock.json_handler
     def explain_simpler(self, data, suffix=""):
         """Proxy to /api/quiz/support/explain for simpler re-explanation."""
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        if not self.current_result_json:
+            return ANSWER_FIRST
+        question = self._current_question()
         resp = self._api("/api/quiz/support/explain", payload={
-            "topic": self.current_topic,
+            "topic": question.get("topic", self.current_topic),
             "question": question.get("question", ""),
             "explanation": question.get("explanation", ""),
         })
@@ -1986,7 +2025,9 @@ window.aqsToggleActive = function(contentId, nextActive) {{
     @XBlock.json_handler
     def explain_step_by_step(self, data, suffix=""):
         """Proxy to /api/quiz/support/explain_step_by_step for a structured walkthrough."""
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        if not self.current_result_json:
+            return ANSWER_FIRST
+        question = self._current_question()
         resp = self._api("/api/quiz/support/explain_step_by_step", payload={
             "topic": question.get("topic", self.current_topic),
             "question": question.get("question", ""),
@@ -2006,7 +2047,9 @@ window.aqsToggleActive = function(contentId, nextActive) {{
     @XBlock.json_handler
     def concept_bridge(self, data, suffix=""):
         """Proxy to /api/quiz/support/concept_bridge for an on-demand topic bridge."""
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        if not self.current_result_json:
+            return ANSWER_FIRST
+        question = self._current_question()
         candidate = data.get("candidate") or {}
         resp = self._api(
             "/api/quiz/support/concept_bridge",
@@ -2039,26 +2082,27 @@ window.aqsToggleActive = function(contentId, nextActive) {{
     @XBlock.json_handler
     def similar_question(self, data, suffix=""):
         """Proxy to /api/quiz/support/similar for one-more-like-this."""
+        # current_topic already points at the *next* question, so use the one just answered.
+        question = self._current_question()
         resp = self._api(
             "/api/quiz/support/similar",
             payload={
                 "student_id": self._student_id(),
                 "course_id": self._active_course_id(),
-                "topic": self.current_topic,
-                "difficulty": self.current_difficulty,
+                "topic": question.get("topic", self.current_topic),
+                "difficulty": question.get("difficulty", self.current_difficulty),
                 "source_text": self.session_source_text,
                 "session_id": self.active_session_id or None,
             },
             timeout=SIMILAR_QUESTION_TIMEOUT,
         )
         if resp:
-            self.current_question_json = json.dumps(resp)
-            return {"success": True, "question": resp}
+            return {"success": True, "question": self._show_question(resp)}
         return {"success": False, "error": "Could not generate similar question."}
 
     @XBlock.json_handler
     def start_recovery_step(self, data, suffix=""):
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        question = self._current_question()
         if not question or not self.active_session_id:
             return {"success": False, "error": "Recovery step is not available right now."}
 
@@ -2093,7 +2137,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
 
     @XBlock.json_handler
     def practice_recovery_step(self, data, suffix=""):
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        question = self._current_question()
         if not question or not self.active_session_id:
             return {"success": False, "error": "Recovery practice is not available right now."}
 
@@ -2120,7 +2164,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
 
         recovery_question = resp.get("question")
         if recovery_question:
-            self.current_question_json = json.dumps(recovery_question)
+            recovery_question = self._show_question(recovery_question)
 
         return {
             "success": True,
@@ -2132,7 +2176,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
 
     @XBlock.json_handler
     def decline_recovery_step(self, data, suffix=""):
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        question = self._current_question()
         topic = question.get("topic", self.current_topic)
         resp = self._api(
             "/api/quiz/support/recovery/decline",
@@ -2150,9 +2194,11 @@ window.aqsToggleActive = function(contentId, nextActive) {{
 
     @XBlock.json_handler
     def submit_recovery_answer(self, data, suffix=""):
-        question = json.loads(self.current_question_json) if self.current_question_json else {}
+        question = self._current_question()
         if not question or not self.active_session_id:
             return {"success": False, "error": "No active recovery question found."}
+        if self.current_result_json:
+            return json.loads(self.current_result_json)
 
         time_spent_ms = int(data.get("time_spent_ms", 15000))
         time_context = data.get("time_context")
@@ -2185,7 +2231,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
                 "error": (resp or {}).get("error", "Could not submit recovery answer."),
             }
 
-        return {
+        return self._record_result({
             "success": True,
             "is_correct": resp.get("is_correct", False),
             "correct_answer": question.get("correct_answer", ""),
@@ -2199,7 +2245,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             "recovery_result_message": resp.get("recovery_result_message"),
             "recovery_topic": resp.get("recovery_topic"),
             "recovery_outcome": resp.get("recovery_outcome"),
-        }
+        })
     
     @XBlock.json_handler
     def get_progress(self, data, suffix=""):
@@ -2535,13 +2581,13 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             return {"success": False, "error": error_message}
 
         # Store question so submit_answer can reference it
-        self.current_question_json = json.dumps(resp)
+        question = self._show_question(resp)
         self.current_topic = resp.get("topic", topic)
         self.current_difficulty = resp.get("difficulty", self.current_difficulty)
 
         return {
             "success": True,
-            "question": resp,
+            "question": question,
             "questions_seen": self.questions_seen,
             "max_questions": self.session_target_questions or self.max_questions,
             "current_difficulty": self.current_difficulty,

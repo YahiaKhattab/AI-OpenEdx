@@ -1,0 +1,6 @@
+# Runs the XBlock tests outside Open edX: pip install -r requirements-dev.txt
+# Same XBlock version as Open edX Ulmo (Tutor 21).
+XBlock==5.2.0
+requests
+webob
+pytest==9.2.0

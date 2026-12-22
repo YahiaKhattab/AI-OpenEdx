@@ -1741,9 +1741,27 @@ if (textEl) {
         confidence: state.selectedConfidence || null
       }),
       contentType: 'application/json',
-      success: function (data) { renderFeedback(data, selectedKey); },
-      error: function () { alert('Network error submitting answer.'); }
+      success: function (data) {
+        if (!data || !data.success) {
+          allowAnswerRetry(selectedKey, data && data.error);
+          return;
+        }
+        renderFeedback(data, selectedKey);
+      },
+      error: function () { allowAnswerRetry(selectedKey, 'Network error.'); }
     });
+  }
+
+  // The answer may have been saved even though the reply was lost, so only the
+  // same choice can be sent again. The backend counts it once either way.
+  function allowAnswerRetry(selectedKey, reason) {
+    state.answered = false;
+    var btn = $('#aq-opt-' + selectedKey);
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('selected');
+    }
+    alert((reason || 'Something went wrong.') + ' Select your answer again to retry.');
   }
 
   function showTimeContextPrompt() {

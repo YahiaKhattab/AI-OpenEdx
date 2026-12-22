@@ -18,6 +18,8 @@ class GenerateRequest(BaseModel):
 class SubmitRequest(BaseModel):
     student_id:       str
     course_id:        str
+    # Identifies one showing of a question, so a retry is not counted twice.
+    question_uid:     str | None = None
     question_id:      str
     question_text:    str | None = None
     options:          dict[str, str] | None = None

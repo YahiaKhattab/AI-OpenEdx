@@ -1,0 +1,132 @@
+import json
+
+import pytest
+
+
+def start(call, count=3):
+    return call("start_session", content_ids=["c1"], question_count=count)
+
+
+def open_diagnostic(block):
+    block.diagnostic_items_json = json.dumps(
+        [{"content_id": "c1", "topics": ["Recursion"], "diagnostic_target_questions": 5}])
+
+
+# --- the answer stays on the server until the learner has answered ---
+
+@pytest.mark.parametrize("handler, prepare", [
+    ("start_session", None), ("resume_session", None), ("finalize_session", None),
+    ("get_question", start), ("similar_question", start), ("practice_recovery_step", start),
+    ("get_diagnostic_question", None),
+])
+def test_question_is_sent_without_its_answer(block, call, handler, prepare):
+    open_diagnostic(block)
+    if prepare:
+        prepare(call)
+    reply = call(handler, content_ids=["c1"], session_id="s1", selected_course_id="course")
+
+    assert reply["success"], reply
+    assert reply["question"]["question"] and reply["question"]["options"]
+    assert "correct_answer" not in reply["question"]
+    assert "explanation" not in reply["question"]
+
+
+def test_answer_and_explanation_arrive_after_submitting(call):
+    start(call)
+    reply = call("submit_answer", selected_answer="A")
+    assert (reply["is_correct"], reply["correct_answer"], reply["explanation"]) == (False, "B", "Because B.")
+
+
+@pytest.mark.parametrize("handler", ["explain_simpler", "explain_step_by_step", "concept_bridge"])
+def test_explanations_are_refused_before_answering(call, backend, handler):
+    start(call)
+    assert call(handler)["success"] is False
+    assert not any(name.startswith("support/") for name, _ in backend.calls)
+
+
+# --- help is about the question just answered ---
+
+def test_one_more_like_this_keeps_topic_and_difficulty(call, backend):
+    start(call)
+    call("submit_answer", selected_answer="B")
+    call("similar_question")
+    sent = backend.last("support/similar")
+    assert (sent["topic"], sent["difficulty"]) == ("Recursion", 2)
+
+
+def test_explain_simpler_is_about_the_answered_topic(call, backend):
+    start(call)
+    call("submit_answer", selected_answer="A")
+    call("explain_simpler")
+    assert backend.last("support/explain")["topic"] == "Recursion"
+
+
+def test_similar_question_is_scored_under_its_own_topic(call, backend):
+    start(call)
+    call("submit_answer", selected_answer="B")
+    call("similar_question")
+    call("submit_answer", selected_answer="B")
+    sent = backend.last("submit")
+    assert (sent["topic"], sent["difficulty"]) == ("Recursion", 2)
+
+
+def test_next_question_still_follows_the_adaptive_choice(call, backend):
+    start(call)
+    call("submit_answer", selected_answer="B")
+    call("get_question")
+    sent = backend.last("generate")
+    assert (sent["topic"], sent["difficulty"]) == ("Sorting", 4)
+
+
+# --- one answer per question ---
+
+def test_submitting_twice_counts_once(block, call, backend):
+    start(call)
+    first = call("submit_answer", selected_answer="B")
+    again = call("submit_answer", selected_answer="B")
+
+    assert again == first
+    assert (block.questions_seen, block.session_score) == (1, 1)
+    assert [name for name, _ in backend.calls].count("submit") == 1
+
+
+def test_answer_cannot_be_changed_after_seeing_the_result(block, call):
+    start(call)
+    call("submit_answer", selected_answer="A")
+    assert call("submit_answer", selected_answer="B")["is_correct"] is False
+    assert block.session_score == 0
+
+
+def test_answer_can_be_retried_after_a_backend_failure(block, call, backend):
+    start(call)
+    backend.submit_reply = {"success": False, "error": "Quiz backend timed out. Please try again."}
+    failed = call("submit_answer", selected_answer="B")
+    assert (failed["success"], block.questions_seen) == (False, 0)
+    uid = backend.last("submit")["question_uid"]
+
+    backend.submit_reply = None
+    assert call("submit_answer", selected_answer="B")["success"]
+    assert backend.last("submit")["question_uid"] == uid  # lets the backend spot the retry
+
+
+def test_diagnostic_answer_is_recorded_once(block, call):
+    open_diagnostic(block)
+    call("get_diagnostic_question")
+    first = call("submit_diagnostic_answer", selected_answer="B")
+    assert call("submit_diagnostic_answer", selected_answer="A") == first
+    assert len(json.loads(block.diagnostic_results_json)["c1"]) == 1
+
+
+def test_grade_never_exceeds_full_marks(block, call):
+    start(call, count=2)
+    for _ in range(2):
+        call("submit_answer", selected_answer="B")
+        call("submit_answer", selected_answer="B")
+        call("get_question")
+    grades = [c.args[2]["value"] for c in block.runtime.publish.call_args_list]
+    assert grades == [1.0]
+
+
+def test_student_page_loads_its_files(block):
+    page = block.student_view()
+    assert "aq-screen-start" in page.content

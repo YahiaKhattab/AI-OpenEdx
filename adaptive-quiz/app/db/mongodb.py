@@ -9,6 +9,23 @@ db = None
 _questions_cache_ttl_index_ensured = False
 
 
+# Match the queries that run on every question or page load.
+LOOKUP_INDEXES = {
+    "student_states": [("student_id", "course_id")],
+    "student_session_history": [("session_id",), ("student_id", "course_id", "started_at")],
+    "course_content": [("course_id", "active")],
+    "questions_cache": [("course_id", "topic", "difficulty", "source_scope_key", "prompt_version", "used")],
+}
+
+
+async def ensure_indexes():
+    """Create any missing index. Safe to run on every start; it never changes data."""
+    await ensure_questions_cache_ttl_index()
+    for collection, indexes in LOOKUP_INDEXES.items():
+        for fields in indexes:
+            await db[collection].create_index([(field, ASCENDING) for field in fields])
+
+
 async def ensure_questions_cache_ttl_index():
     global _questions_cache_ttl_index_ensured
 
@@ -27,7 +44,7 @@ async def connect_db():
     global client, db
     client = AsyncIOMotorClient(MONGODB_URI)
     db = client.adaptive_quiz
-    await ensure_questions_cache_ttl_index()
+    await ensure_indexes()
     print("✅ Connected to MongoDB")
 
 async def close_db():

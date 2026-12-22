@@ -218,8 +218,13 @@ def select_next_topic(
 
     if weak_topics:
         # fallback: learner is mostly weak, so use the strongest weak topic as the frontier
-        candidates = weak_topics[:min(ROTATION_POOL_SIZE, len(weak_topics))]
-        chosen = _pick_rotating_topic(candidates, topic_mastery, recent_answers)
+        candidates = weak_topics[-ROTATION_POOL_SIZE:]
+        chosen = _pick_rotating_topic(
+            candidates,
+            topic_mastery,
+            recent_answers,
+            prefer_high_mastery=True,
+        )
         return chosen, "normal_practice"
 
     # fallback: learner is already strong everywhere, so use lowest strong topic as productive practice

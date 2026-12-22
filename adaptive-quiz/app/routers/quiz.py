@@ -235,6 +235,24 @@ def _is_resumable_session_doc(doc: dict | None) -> bool:
     return True
 
 
+def _is_finished_session_doc(doc: dict | None) -> bool:
+    if not doc:
+        return False
+    if doc.get("ended_at") is not None:
+        return True
+    return int(doc.get("questions_answered", 0) or 0) >= int(doc.get("target_questions", 10) or 10)
+
+
+def _find_logged_answer(doc: dict | None, question_uid: str | None) -> dict | None:
+    """The earlier answer to this exact question, if the learner already gave one."""
+    if not doc or not question_uid:
+        return None
+    return next(
+        (entry for entry in doc.get("question_log", []) if entry.get("question_uid") == question_uid),
+        None,
+    )
+
+
 def _serialize_resumable_session(doc: dict, resolved_titles: list[str]) -> dict:
     selected_titles = _dedupe_keep_order([
         str(title).strip()
@@ -2304,7 +2322,8 @@ async def _append_question_log(
     question_difficulty: int,
     end_difficulty: int,
     counts_toward_session: bool = True,
-):
+) -> bool:
+    """Add one answer to the session. Returns False if this question was already logged."""
     db = get_db()
     update_doc: dict = {
         "$push": {
@@ -2323,11 +2342,13 @@ async def _append_question_log(
             "total_time_spent_ms": time_spent_ms,
         }
 
-    await db.student_session_history.update_one(
-        {"session_id": session_id},
-        update_doc,
-    )
-    
+    query: dict = {"session_id": session_id}
+    if question_entry.get("question_uid"):
+        query["question_log.question_uid"] = {"$ne": question_entry["question_uid"]}
+    result = await db.student_session_history.update_one(query, update_doc)
+    return result.modified_count == 1
+
+
 def _compute_topic_session_stats(question_log: list[dict]) -> dict[str, dict]:
     stats: dict[str, dict] = {}
 
@@ -4550,7 +4571,10 @@ async def generate(req: GenerateRequest):
 
 @router.post("/submit", response_model=SubmitResponse)
 async def submit(req: SubmitRequest):
-    """Submit an answer, update mastery, log session analytics, return next parameters."""
+    """Submit an answer, update mastery, log session analytics, return next parameters.
+
+    Sending the same question again returns the same outcome and changes nothing.
+    """
     is_correct = req.selected_answer == req.correct_answer
 
     # Load state from MongoDB
@@ -4561,21 +4585,30 @@ async def submit(req: SubmitRequest):
     session_doc_before = None
 
     if req.topic not in state["topic_mastery"]:
+        if req.topic not in (state.get("session_topics") or []):
+            raise HTTPException(status_code=422, detail="This topic is not part of the course content.")
         state["topic_mastery"][req.topic] = 0.5
     normalized_confidence = normalize_confidence_level(req.confidence)
 
     if req.session_id:
         session_doc_before = await db.student_session_history.find_one({"session_id": req.session_id})
 
-    # Run adaptive logic
-    state = process_answer(
-        state=state,
-        topic=req.topic,
-        correct=is_correct,
-        time_ms=req.time_spent_ms,
-        time_context=req.time_context,
-        confidence=normalized_confidence,
-    )
+    earlier_entry = _find_logged_answer(session_doc_before, req.question_uid)
+    is_retry = earlier_entry is not None
+    if is_retry:
+        is_correct = bool(earlier_entry.get("is_correct"))
+    elif _is_finished_session_doc(session_doc_before):
+        raise HTTPException(status_code=409, detail="This session is already finished.")
+    else:
+        # Run adaptive logic
+        state = process_answer(
+            state=state,
+            topic=req.topic,
+            correct=is_correct,
+            time_ms=req.time_spent_ms,
+            time_context=req.time_context,
+            confidence=normalized_confidence,
+        )
 
     # Decide next parameters (scoped to current session topics)
     allowed_topics = state.get("session_topics") or list(state["topic_mastery"].keys()) or [req.topic]
@@ -4638,7 +4671,20 @@ async def submit(req: SubmitRequest):
     recovery_topic = None
     recovery_message = None
 
-    if req.session_id:
+    if is_retry:
+        offer = state.get("pending_recovery_offer") or {}
+        if offer.get("session_id") == req.session_id and offer.get("question_logged_at") == earlier_entry.get("logged_at"):
+            recovery_step_available = True
+            recovery_reason = offer.get("trigger_reason")
+            recovery_topic = offer.get("topic")
+            recovery_message = RECOVERY_SUPPORT_MESSAGE
+        session_complete = _is_finished_session_doc(session_doc_before)
+        if session_complete:
+            session_summary = session_doc_before
+            if session_doc_before.get("ended_at") is None:
+                # The first attempt stopped before the summary was written.
+                session_summary = await _finalize_session_history(req.session_id, scoped_mastery)
+    elif req.session_id:
         prior_question_log = (session_doc_before or {}).get("question_log", [])
         answered_after_submission = int((session_doc_before or {}).get("questions_answered", 0)) + 1
         target_questions = int((session_doc_before or {}).get("target_questions", 10))
@@ -4655,6 +4701,7 @@ async def submit(req: SubmitRequest):
             question_log=prior_question_log,
         )
         question_entry = {
+            "question_uid": req.question_uid,
             "question_id": req.question_id,
             "question_text": req.question_text or req.question_id,
             "options": req.options or {},
@@ -4677,7 +4724,7 @@ async def submit(req: SubmitRequest):
         question_entry["concept_focus"] = _question_concept_focus(question_entry)
         question_entry["question_family"] = _question_family(question_entry, course_id=req.course_id)
 
-        await _append_question_log(
+        was_logged = await _append_question_log(
             session_id=req.session_id,
             question_entry=question_entry,
             is_correct=is_correct,
@@ -4686,6 +4733,9 @@ async def submit(req: SubmitRequest):
             end_difficulty=next_difficulty,
             counts_toward_session=True,
         )
+        if not was_logged and session_doc_before:
+            # The same answer arrived twice at once and the other request won.
+            return await submit(req)
 
         session_doc = await db.student_session_history.find_one({"session_id": req.session_id})
         if session_doc:
@@ -4699,6 +4749,7 @@ async def submit(req: SubmitRequest):
                     topic: state["topic_mastery"].get(topic, 0.5)
                     for topic in allowed_topics
                 }
+                await _save_state(state)
                 session_summary = await _finalize_session_history(req.session_id, topic_mastery_after)
             else:
                 _clear_recovery_state(state)
@@ -4720,7 +4771,8 @@ async def submit(req: SubmitRequest):
     else:
         _clear_recovery_state(state)
 
-    await _save_state(state)
+    if not is_retry:
+        await _save_state(state)
 
     return SubmitResponse(
         is_correct=is_correct,

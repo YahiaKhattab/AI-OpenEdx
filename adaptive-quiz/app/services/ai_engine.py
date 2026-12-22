@@ -4633,6 +4633,10 @@ async def _generate_question_once(
                     raw = _strip_markdown_fences(raw)
 
                     q = json.loads(raw)
+                    # Models reword these. Progress is tracked by exact topic name, so
+                    # keep what was asked for instead of what came back.
+                    q["topic"] = topic
+                    q["difficulty"] = difficulty
                     q = ensure_question_concept_focus(q, course_id=course_id)
 
                     validation_profile = (
