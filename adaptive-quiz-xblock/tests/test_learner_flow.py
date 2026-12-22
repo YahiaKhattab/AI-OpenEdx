@@ -138,3 +138,29 @@ def test_learner_sees_how_and_why_mastery_changed(call, backend):
                             "mastery_reason": "Because."}
     reply = call("submit_answer", selected_answer="B")
     assert (reply["mastery_change"], reply["mastery_reason"]) == (0.02, "Because.")
+
+
+def test_level_in_the_topic_reaches_the_browser_with_the_question(call, backend):
+    make_question = backend.question
+    backend.question = lambda payload: {**make_question(payload), "topic_mastery": 0.31}
+    start(call)
+    assert call("get_question")["question"]["topic_mastery"] == 0.31
+
+
+def test_settings_start_with_defaults_and_are_kept(call, block):
+    assert block._settings() == {"answer_mode": "check", "ask_confidence": True}
+    reply = call("save_settings", answer_mode="instant", ask_confidence=False)
+    assert reply == {"success": True, "settings": {"answer_mode": "instant", "ask_confidence": False}}
+    assert block._settings() == reply["settings"]
+
+
+def test_unknown_or_broken_settings_are_ignored(call, block):
+    call("save_settings", answer_mode="hack", ask_confidence="yes", extra=1)
+    assert block._settings() == {"answer_mode": "check", "ask_confidence": True}
+
+
+def test_page_gets_the_settings_and_no_outside_fonts(call, block):
+    call("save_settings", answer_mode="instant")
+    fragment = block.student_view()
+    assert fragment.json_init_args["settings"]["answer_mode"] == "instant"
+    assert "fonts.googleapis.com" not in fragment.content

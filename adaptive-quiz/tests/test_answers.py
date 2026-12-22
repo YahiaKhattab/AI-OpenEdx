@@ -168,3 +168,22 @@ def test_indexes_cover_the_frequent_lookups(db):
     assert ("student_id", "course_id", "started_at") in asyncio.run(keys("student_session_history"))
     assert ("course_id", "active") in asyncio.run(keys("course_content"))
     assert ("expires_at",) in asyncio.run(keys("questions_cache"))
+
+
+def test_every_question_is_sent_with_the_learners_level_in_its_topic(db, monkeypatch):
+    async def next_question(req):
+        return {"question": "?", "topic": req.topic, "difficulty": 1}
+    monkeypatch.setattr(routes, "_next_question", next_question)
+
+    async def similar(**kwargs):
+        return {"question": "?", "topic": kwargs["topic"], "difficulty": 1}
+    monkeypatch.setattr(routes, "generate_question", similar)
+
+    async def run():
+        session_id = await new_session()
+        changed = await routes.submit(answer(session_id, difficulty=5))
+        for topic, level in (("Recursion", changed.updated_mastery), ("Never seen", 0.5)):
+            request = routes.GenerateRequest(student_id="student", course_id="course", topic=topic, source_text="x")
+            for route in (routes.generate, routes.support_similar):
+                assert (await route(request))["topic_mastery"] == pytest.approx(level)
+    asyncio.run(run())

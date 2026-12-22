@@ -13,7 +13,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from xblock.core import XBlock
-from xblock.fields import Scope, Integer, String, Boolean
+from xblock.fields import Scope, Integer, String, Boolean, Dict
 from xblock.fragment import Fragment
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,11 @@ CONCEPT_BRIDGE_TIMEOUT = 45
 
 # Never sent to the browser until the learner has answered.
 ANSWER_FIELDS = ("correct_answer", "explanation")
+# What a student may choose in the quiz settings. The first value is the default.
+LEARNER_SETTINGS = {
+    "answer_mode": ("check", "instant"),
+    "ask_confidence": (True, False),
+}
 ANSWER_FIRST = {"success": False, "error": "Please answer the question first."}
 
 
@@ -92,6 +97,8 @@ help="Default fallback course identifier used if no learner-selected course is a
     # ------------------------------------------------------------------ #
     # Per-student session fields (Scope.user_state)                       #
     # ------------------------------------------------------------------ #
+    # Scope.preferences: one choice per student, in every quiz and on every device.
+    learner_settings = Dict(default={}, scope=Scope.preferences)
     questions_seen = Integer(default=0, scope=Scope.user_state)
     session_score = Integer(default=0, scope=Scope.user_state)
     session_active = Boolean(default=False, scope=Scope.user_state)
@@ -236,6 +243,7 @@ help="Default fallback course identifier used if no learner-selected course is a
         html = self.resource_string("static/html/quiz.html")
         frag = Fragment(html)
         frag.add_css(self.resource_string("static/css/quiz.css"))
+        frag.add_css(self.resource_string("static/css/question.css"))
         frag.add_javascript(self.resource_string("static/js/quiz.js"))
 
         # Pass configuration to JS
@@ -245,8 +253,24 @@ help="Default fallback course identifier used if no learner-selected course is a
             "session_active": self.session_active,
             "questions_seen": self.questions_seen,
             "session_score": self.session_score,
+            "settings": self._settings(),
         })
         return frag
+
+    def _settings(self):
+        """The student's own choices, with the default for anything missing or invalid."""
+        saved = self.learner_settings or {}
+        return {
+            name: saved[name] if saved.get(name) in allowed else allowed[0]
+            for name, allowed in LEARNER_SETTINGS.items()
+        }
+
+    @XBlock.json_handler
+    def save_settings(self, data, suffix=""):
+        """Save the choices that are valid and return the settings now in use."""
+        valid = {name: data[name] for name, allowed in LEARNER_SETTINGS.items() if data.get(name) in allowed}
+        self.learner_settings = {**self._settings(), **valid}
+        return {"success": True, "settings": self._settings()}
 
     # ------------------------------------------------------------------ #
     # Studio (author) view                                                 #

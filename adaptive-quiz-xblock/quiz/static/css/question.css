@@ -1,0 +1,686 @@
+/* Question, feedback, starting level, guided step and settings.
+   Everything is inside .aq-root, so it cannot change the page around the quiz. */
+
+.aq-root {
+  --aq-panel: #F3F6FB;
+  --aq-selected: #E3EAF5;
+  --aq-control: #8592AB;
+  --aq-soft: #3D4960;
+  --aq-level: #A9BBDA;
+  position: relative;
+}
+
+.aq-quiz {
+  container: aq-quiz / inline-size;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.aq-quiz p,
+.aq-quiz h2,
+.aq-quiz h3,
+.aq-quiz h4,
+.aq-quiz ol {
+  margin: 0;
+  color: inherit;
+  font-family: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.aq-quiz [tabindex="-1"]:focus,
+.aq-settings [tabindex="-1"]:focus {
+  outline: none;
+}
+
+.aq-quiz button:focus-visible,
+.aq-settings :is(button, input):focus-visible {
+  outline: 3px solid var(--aq-primary);
+  outline-offset: 2px;
+}
+
+.aq-screen:has(> .aq-quiz) {
+  max-width: none;
+}
+
+/* ── Top bar ── */
+.aq-quiz-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 24px;
+  min-height: 44px;
+  padding-bottom: 10px;
+}
+
+.aq-quiz-place {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: 14px;
+}
+
+.aq-quiz-count {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.aq-quiz-steps {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  max-width: 300px;
+}
+
+.aq-quiz-steps span {
+  flex: 1;
+  max-width: 28px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--aq-border);
+}
+
+.aq-quiz-steps .is-done {
+  background: var(--aq-primary);
+}
+
+.aq-quiz-steps .is-current {
+  background: #6C89BC;
+}
+
+.aq-quiz-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: -4px;
+}
+
+/* ── Two panes, stacked when the quiz is narrow ── */
+.aq-split {
+  overflow: hidden;
+  border: 1px solid var(--aq-border);
+  border-radius: 12px;
+  background: var(--aq-surface);
+}
+
+.aq-split-main,
+.aq-split-side {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 20px;
+}
+
+.aq-split-side {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  background: var(--aq-panel);
+}
+
+@container aq-quiz (min-width: 720px) {
+  .aq-split {
+    display: grid;
+    grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+  }
+
+  .aq-split-main,
+  .aq-split-side {
+    padding: 28px;
+  }
+
+  .aq-side-end {
+    margin-top: auto;
+  }
+}
+
+/* ── Question and answers ── */
+.aq-quiz .aq-quiz-topic {
+  font-size: 14px;
+  color: var(--aq-text-muted);
+}
+
+.aq-quiz .aq-quiz-question {
+  margin: 6px 0 20px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -.01em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.aq-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aq-root .aq-opt {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 16px;
+  border: 1px solid var(--aq-control);
+  border-radius: 10px;
+  background: var(--aq-surface);
+  box-shadow: none;
+  color: var(--aq-text);
+  font: 400 16px/1.4 var(--aq-font);
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.aq-root .aq-opt:hover:not(:disabled) {
+  border-color: var(--aq-primary);
+  background: var(--aq-panel);
+}
+
+.aq-root .aq-opt:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.aq-opt-key {
+  flex: none;
+  width: 18px;
+  font-weight: 600;
+}
+
+.aq-opt-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.aq-opt-note {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.aq-root .aq-opt.selected {
+  border-color: var(--aq-primary);
+  background: var(--aq-selected);
+  box-shadow: inset 0 0 0 1px var(--aq-primary);
+}
+
+.aq-root .aq-opt.correct {
+  border-color: var(--aq-success);
+  background: var(--aq-success-bg);
+  box-shadow: inset 0 0 0 1px var(--aq-success);
+}
+
+.aq-root .aq-opt.incorrect {
+  border-color: var(--aq-danger);
+  background: var(--aq-danger-bg);
+  box-shadow: inset 0 0 0 1px var(--aq-danger);
+}
+
+.aq-root .aq-opt.is-other {
+  border-color: var(--aq-border);
+  color: var(--aq-text-muted);
+}
+
+@container aq-quiz (max-width: 480px) {
+  .aq-quiz-tools {
+    margin-left: -12px;
+  }
+
+  .aq-opt {
+    flex-wrap: wrap;
+  }
+
+  /* Leaves room for the letter, so a long answer wraps beside it, not below it. */
+  .aq-opt-text {
+    flex-basis: calc(100% - 32px);
+  }
+
+  .aq-opt-note:not(:empty) {
+    width: 100%;
+    margin-top: -8px;
+    padding-left: 32px;
+  }
+
+  .aq-opt-note:empty {
+    display: none;
+  }
+}
+
+/* ── Result and explanation ── */
+.aq-verdict-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.aq-verdict-icon {
+  display: none;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.is-correct > .aq-verdict-head {
+  color: var(--aq-success);
+}
+
+.is-wrong > .aq-verdict-head {
+  color: var(--aq-danger);
+}
+
+.is-correct .aq-verdict-right,
+.is-wrong .aq-verdict-wrong {
+  display: block;
+}
+
+.aq-quiz .aq-verdict-title {
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -.01em;
+}
+
+.aq-verdict-audio {
+  margin: -8px -12px -8px auto;
+}
+
+.aq-explanation {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.aq-quiz .aq-explanation-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.aq-quiz .aq-explanation-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 22px;
+  list-style: decimal;
+}
+
+.aq-explanation-loading {
+  flex-direction: row;
+  align-items: center;
+  color: var(--aq-soft);
+}
+
+.aq-inline-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--aq-border);
+  border-top-color: var(--aq-primary);
+  border-radius: 50%;
+  animation: aq-spin .8s linear infinite;
+}
+
+.aq-side-note strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.aq-quiz .aq-side-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--aq-danger-bg);
+  color: var(--aq-danger);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* ── Level line ── */
+.aq-level-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+
+.aq-level-name {
+  font-weight: 600;
+}
+
+.aq-level-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#aq-level-now {
+  font-size: 18px;
+}
+
+#aq-level-change.is-up {
+  color: var(--aq-success);
+}
+
+#aq-level-change.is-down {
+  color: var(--aq-danger);
+}
+
+.aq-level-line {
+  position: relative;
+  height: 50px;
+}
+
+.aq-level-zones,
+.aq-level-names {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: flex;
+}
+
+.aq-level-zones {
+  top: 7px;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.aq-level-zones span {
+  box-sizing: border-box;
+  border-right: 3px solid var(--aq-panel);
+  background: var(--aq-border);
+}
+
+.aq-level-zones span:last-child {
+  border-right: 0;
+}
+
+.aq-level-zones .is-current {
+  background: var(--aq-level);
+}
+
+.aq-level-names {
+  top: 32px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--aq-text-muted);
+}
+
+.aq-level-names span {
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.aq-level-names .is-current {
+  font-weight: 600;
+  color: var(--aq-primary);
+}
+
+.aq-level-names span:last-child {
+  direction: rtl;
+}
+
+.aq-level-moved {
+  position: absolute;
+  top: 7px;
+  height: 12px;
+}
+
+.aq-level-moved.is-up {
+  background: var(--aq-success);
+}
+
+.aq-level-moved.is-down {
+  background: var(--aq-danger);
+}
+
+.aq-level-mark {
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 26px;
+  margin-left: -4px;
+  border-radius: 4px;
+  background: var(--aq-primary);
+  box-shadow: 0 0 0 3px var(--aq-panel);
+}
+
+.aq-quiz .aq-level-text,
+.aq-quiz .aq-next-why,
+.aq-quiz .aq-ask-hint {
+  font-size: 14px;
+  color: var(--aq-soft);
+  text-wrap: pretty;
+}
+
+.aq-quiz .aq-level-text {
+  margin-top: 6px;
+}
+
+/* ── Buttons ── */
+.aq-side-end {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.aq-quiz .aq-ask-title {
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.aq-ask-title span {
+  font-weight: 400;
+  color: var(--aq-text-muted);
+}
+
+.aq-choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.aq-root :is(.aq-choice, .aq-main-btn, .aq-second-btn, .aq-text-btn) {
+  box-sizing: border-box;
+  min-height: 44px;
+  background-image: none;
+  box-shadow: none;
+  font-family: var(--aq-font);
+  line-height: 1.3;
+  letter-spacing: normal;
+  text-shadow: none;
+  text-transform: none;
+  cursor: pointer;
+}
+
+.aq-root .aq-choice {
+  flex: 1 1 72px;
+  padding: 4px 8px;
+  border: 1px solid var(--aq-control);
+  border-radius: 8px;
+  background-color: var(--aq-surface);
+  color: var(--aq-text);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.aq-root .aq-choice:hover {
+  background-color: var(--aq-selected);
+}
+
+.aq-root .aq-choice[aria-pressed="true"] {
+  border-color: var(--aq-primary);
+  background-color: var(--aq-selected);
+  box-shadow: inset 0 0 0 1px var(--aq-primary);
+}
+
+.aq-next-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.aq-root :is(.aq-main-btn, .aq-second-btn) {
+  min-height: 50px;
+  padding: 8px 18px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+.aq-next-main > * {
+  flex: 1 1 150px;
+}
+
+.aq-root .aq-main-btn {
+  background-color: var(--aq-primary);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.aq-root .aq-main-btn:hover:not(:disabled) {
+  background-color: var(--aq-primary-dark);
+}
+
+.aq-root .aq-main-btn:disabled {
+  background-color: var(--aq-border);
+  color: #4A556B;
+  opacity: 1;
+  cursor: default;
+}
+
+.aq-root .aq-second-btn {
+  border-color: var(--aq-control);
+  background-color: var(--aq-surface);
+  color: var(--aq-text);
+  font-weight: 500;
+}
+
+.aq-root .aq-second-btn:hover:not(:disabled) {
+  background-color: var(--aq-selected);
+}
+
+.aq-root .aq-text-btn {
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 8px;
+  background-color: transparent;
+  color: var(--aq-primary);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.aq-root .aq-text-btn:hover:not(:disabled) {
+  background-color: var(--aq-selected);
+}
+
+.aq-root :is(.aq-second-btn, .aq-text-btn):disabled {
+  opacity: .65;
+  cursor: default;
+}
+
+.aq-root .aq-text-btn-underlined {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.aq-next-more {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -4px -12px -10px;
+}
+
+/* ── Settings ── */
+.aq-settings {
+  position: absolute;
+  z-index: 20;
+  top: 52px;
+  right: 4px;
+  box-sizing: border-box;
+  width: min(340px, calc(100% - 8px));
+  padding: 20px;
+  border: 1px solid var(--aq-control);
+  border-radius: 12px;
+  background: var(--aq-surface);
+  box-shadow: 0 12px 32px rgba(12, 35, 71, .18);
+  color: var(--aq-text);
+  font: 400 16px/1.5 var(--aq-font);
+}
+
+.aq-settings .aq-settings-title {
+  margin: 0 0 14px;
+  color: inherit;
+  font: 600 18px/1.3 var(--aq-font);
+  text-transform: none;
+}
+
+.aq-settings fieldset {
+  margin: 0 0 10px;
+  padding: 0 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--aq-border);
+}
+
+.aq-settings legend {
+  margin: 0 0 4px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font: 600 14px/1.4 var(--aq-font);
+}
+
+.aq-settings label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  margin: 0;
+  color: inherit;
+  font: 400 16px/1.4 var(--aq-font);
+  cursor: pointer;
+}
+
+.aq-settings input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--aq-primary);
+}
+
+.aq-settings-status {
+  min-height: 21px;
+  margin: 4px 0 12px;
+  color: var(--aq-soft);
+  font-size: 14px;
+}
+
+.aq-settings .aq-second-btn {
+  width: 100%;
+}
+
+@media (max-width: 520px) {
+  .aq-settings {
+    top: 96px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aq-inline-spinner {
+    animation-duration: 2.4s;
+  }
+}

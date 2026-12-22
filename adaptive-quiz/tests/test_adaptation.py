@@ -1,4 +1,7 @@
 """The adaptive rules: the calibrated default, and the rule used in the thesis study."""
+import re
+from pathlib import Path
+
 import pytest
 
 from app.services import adaptation as rules
@@ -113,3 +116,11 @@ def test_learner_is_told_why_mastery_changed(correct, difficulty, extra, words):
 
 def test_thesis_rule_gives_no_reason_because_its_step_is_fixed():
     assert rules.explain_mastery_change(0.5, True, 15000, difficulty=5, rule="thesis") is None
+
+
+def test_level_line_on_the_page_shows_where_difficulty_really_changes():
+    """quiz.js draws the levels. Its numbers must match select_difficulty()."""
+    script = (Path(__file__).parents[2] / "adaptive-quiz-xblock/quiz/static/js/quiz.js").read_text(encoding="utf-8")
+    drawn = [int(start) for start in re.findall(r"startsAt: (\d+)", script)]
+    real = [next(m for m in range(101) if rules.select_difficulty(m / 100) == level) for level in range(1, 6)]
+    assert drawn == real

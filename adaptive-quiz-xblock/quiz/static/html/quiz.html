@@ -1,8 +1,20 @@
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-  rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/tabler-icons.min.css">
 
 <div class="aq-root" id="aq-root">
+
+  <!-- Settings: opened from the start, question and starting-level screens -->
+  <form class="aq-settings aq-hidden" id="aq-settings" aria-labelledby="aq-settings-title">
+    <h2 class="aq-settings-title" id="aq-settings-title" tabindex="-1">Settings</h2>
+    <fieldset>
+      <legend>When I choose an answer</legend>
+      <label><input type="radio" name="answer_mode" value="check"><span>Let me check it before sending</span></label>
+      <label><input type="radio" name="answer_mode" value="instant"><span>Send it right away</span></label>
+    </fieldset>
+    <label><input type="checkbox" name="ask_confidence"><span>Ask how sure I am</span></label>
+    <p class="aq-settings-status" id="aq-settings-status" role="status"></p>
+    <button type="button" class="aq-second-btn" id="aq-btn-settings-close">Done</button>
+  </form>
+
 
   <!-- ── START SCREEN ───────────────────────────────────────────────── -->
   <div class="aq-screen" id="aq-screen-start">
@@ -29,6 +41,7 @@
         </div>
       </div>
       <div class="aq-hero-actions">
+        <button type="button" class="aq-btn aq-btn-ghost" data-aq-settings aria-expanded="false" aria-controls="aq-settings">Settings</button>
         <button class="aq-btn aq-btn-ghost" id="aq-btn-progress-start">View My Progress</button>
         <button class="aq-btn aq-btn-ghost" id="aq-btn-history-start">
           <span>Session History</span>
@@ -606,56 +619,61 @@
 
   <!-- ── DIAGNOSTIC SCREEN ──────────────────────────────────────────── -->
   <div class="aq-screen aq-hidden" id="aq-screen-diagnostic">
-    <div class="aq-diagnostic-wrap">
-
-      <div class="aq-diagnostic-header">
-        <div class="aq-diag-badge">Quick Assessment</div>
-        <h2 class="aq-diagnostic-title" id="aq-diag-title">Let's see where you stand</h2>
-        <p class="aq-diagnostic-sub" id="aq-diag-sub">
-          A few questions to calibrate your starting level — no pressure, no grade.
-        </p>
-
-        <div class="aq-diag-progress-row">
-          <div class="aq-diag-progress-track">
-            <div class="aq-diag-progress-fill" id="aq-diag-progress-fill" style="width:0%"></div>
-          </div>
-          <span class="aq-diag-progress-label" id="aq-diag-progress-label">Question 1 of 3</span>
+    <div class="aq-quiz">
+      <div class="aq-quiz-bar">
+        <div class="aq-quiz-place">
+          <span class="aq-quiz-count" id="aq-diag-progress-label">Question 1 of 3</span>
+          <span class="aq-quiz-steps" id="aq-diag-steps" aria-hidden="true"></span>
+        </div>
+        <div class="aq-quiz-tools">
+          <span class="aq-quiz-topic" id="aq-diag-item-label"></span>
+          <button type="button" class="aq-text-btn" data-aq-settings aria-expanded="false" aria-controls="aq-settings">Settings</button>
         </div>
       </div>
 
-      <div class="aq-q-card aq-diag-card">
-        <div class="aq-diag-meta-row">
-          <span class="aq-tag aq-tag-topic" id="aq-diag-badge-topic">Topic</span>
-          <span class="aq-diag-item-label" id="aq-diag-item-label"></span>
-        </div>
-
-        <p class="aq-q-text" id="aq-diag-question-text">Loading…</p>
-
-        <div class="aq-options" id="aq-diag-options">
-          <button class="aq-opt" id="aq-diag-opt-A">
-            <span class="aq-opt-key">A</span><span class="aq-opt-text">…</span>
+      <div class="aq-split">
+        <div class="aq-split-main">
+          <p class="aq-quiz-topic" id="aq-diag-badge-topic">Topic</p>
+          <h2 class="aq-quiz-question" id="aq-diag-question-text" tabindex="-1">Loading…</h2>
+          <div class="aq-options" role="group" aria-labelledby="aq-diag-question-text">
+          <button type="button" class="aq-opt" id="aq-diag-opt-A" aria-pressed="false">
+            <span class="aq-opt-key">A</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
           </button>
-          <button class="aq-opt" id="aq-diag-opt-B">
-            <span class="aq-opt-key">B</span><span class="aq-opt-text">…</span>
+          <button type="button" class="aq-opt" id="aq-diag-opt-B" aria-pressed="false">
+            <span class="aq-opt-key">B</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
           </button>
-          <button class="aq-opt" id="aq-diag-opt-C">
-            <span class="aq-opt-key">C</span><span class="aq-opt-text">…</span>
+          <button type="button" class="aq-opt" id="aq-diag-opt-C" aria-pressed="false">
+            <span class="aq-opt-key">C</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
           </button>
-          <button class="aq-opt" id="aq-diag-opt-D">
-            <span class="aq-opt-key">D</span><span class="aq-opt-text">…</span>
+          <button type="button" class="aq-opt" id="aq-diag-opt-D" aria-pressed="false">
+            <span class="aq-opt-key">D</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
           </button>
-        </div>
-
-        <div class="aq-feedback aq-hidden" id="aq-diag-feedback">
-          <div class="aq-feedback-banner" id="aq-diag-feedback-banner">
-            <span class="aq-feedback-icon" id="aq-diag-feedback-icon">✓</span>
-            <span class="aq-feedback-label" id="aq-diag-feedback-label">Correct!</span>
           </div>
-          <p class="aq-explanation" id="aq-diag-explanation"></p>
-          <button class="aq-btn aq-btn-amber" id="aq-diag-btn-next">Next →</button>
+        </div>
+
+        <div class="aq-split-side">
+          <div class="aq-side-note">
+            <strong>Finding your starting level</strong>
+            <p id="aq-diag-sub"></p>
+          </div>
+
+          <div class="aq-verdict aq-hidden" id="aq-diag-feedback">
+            <div class="aq-verdict-head">
+            <svg class="aq-verdict-icon aq-verdict-right" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5l5.5 5.5L20 7"></path></svg>
+            <svg class="aq-verdict-icon aq-verdict-wrong" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              <h3 class="aq-verdict-title" id="aq-diag-feedback-label" tabindex="-1">Correct</h3>
+            </div>
+            <p id="aq-diag-explanation"></p>
+          </div>
+
+          <p class="aq-side-error aq-hidden" id="aq-diag-error" role="alert"></p>
+
+          <div class="aq-side-end">
+            <button type="button" class="aq-main-btn" id="aq-diag-btn-check" disabled>Choose an answer</button>
+            <button type="button" class="aq-main-btn aq-hidden" id="aq-diag-btn-next">Next question</button>
+          </div>
         </div>
       </div>
-
     </div>
   </div>
 
@@ -679,181 +697,129 @@
 
   <!-- ── QUESTION ───────────────────────────────────────────────────── -->
   <div class="aq-screen aq-hidden" id="aq-screen-question">
-    <!-- Top progress strip -->
-    <div class="aq-progress-strip">
-      <div class="aq-progress-fill" id="aq-progress-bar" style="width:0%"></div>
-    </div>
-
-    <!-- Meta row -->
-    <div class="aq-q-meta">
-      <span class="aq-tag aq-tag-topic" id="aq-badge-topic">Topic</span>
-      <span class="aq-q-counter" id="aq-counter">1 / 10</span>
-      <span class="aq-tag aq-tag-diff" id="aq-badge-diff">Medium</span>
-    </div>
-
-    <div class="aq-recovery-intro aq-hidden" id="aq-recovery-intro">
-      <span class="aq-recovery-intro-label" id="aq-recovery-intro-label">Guided recovery step</span>
-      <p class="aq-recovery-intro-text" id="aq-recovery-intro-text">Let's simplify the idea before one focused recovery
-        question.</p>
-    </div>
-
-    <!-- Question card -->
-    <div class="aq-q-card">
-      <p class="aq-q-text" id="aq-question-text">Loading…</p>
-
-      <div class="aq-confidence-box" id="aq-confidence-box">
-        <div class="aq-confidence-header">
-          <div>
-            <div class="aq-confidence-title">How sure are you? <span class="aq-confidence-optional">(optional)</span>
-            </div>
-            <p class="aq-confidence-help">
-              This can help the quiz support you better and make progress tracking more accurate.
-            </p>
-          </div>
-          <div class="aq-confidence-dismiss-wrap">
-            <button class="aq-confidence-close" id="aq-confidence-close" type="button"
-              aria-label="Hide confidence selector">×</button>
-            <div class="aq-confidence-dismiss-menu aq-hidden" id="aq-confidence-dismiss-menu">
-              <button class="aq-confidence-dismiss-btn" id="aq-confidence-hide-question" type="button">Hide for this
-                question</button>
-              <button class="aq-confidence-dismiss-btn" id="aq-confidence-hide-session" type="button">Hide for the rest
-                of this session</button>
-              <button class="aq-confidence-dismiss-btn aq-confidence-dismiss-btn-subtle"
-                id="aq-confidence-dismiss-cancel" type="button">Cancel</button>
-            </div>
-          </div>
+    <div class="aq-quiz">
+      <div class="aq-quiz-bar">
+        <div class="aq-quiz-place">
+          <span class="aq-quiz-count" id="aq-counter">Question 1 of 10</span>
+          <span class="aq-quiz-steps" id="aq-progress-steps" aria-hidden="true"></span>
         </div>
-        <div class="aq-confidence-chips" id="aq-confidence-chips">
-          <button class="aq-confidence-chip" data-confidence="low" id="aq-confidence-low" type="button">Not
-            sure</button>
-          <button class="aq-confidence-chip" data-confidence="medium" id="aq-confidence-medium" type="button">Somewhat
-            sure</button>
-          <button class="aq-confidence-chip" data-confidence="high" id="aq-confidence-high" type="button">Very
-            sure</button>
+        <div class="aq-quiz-tools">
+          <button type="button" class="aq-text-btn" data-aq-settings aria-expanded="false" aria-controls="aq-settings">Settings</button>
+          <button type="button" class="aq-text-btn" id="aq-btn-leave">Save and leave</button>
         </div>
       </div>
 
-      <div class="aq-options" id="aq-options">
-        <button class="aq-opt" data-key="A" id="aq-opt-A"><span class="aq-opt-key">A</span><span
-            class="aq-opt-text">…</span></button>
-        <button class="aq-opt" data-key="B" id="aq-opt-B"><span class="aq-opt-key">B</span><span
-            class="aq-opt-text">…</span></button>
-        <button class="aq-opt" data-key="C" id="aq-opt-C"><span class="aq-opt-key">C</span><span
-            class="aq-opt-text">…</span></button>
-        <button class="aq-opt" data-key="D" id="aq-opt-D"><span class="aq-opt-key">D</span><span
-            class="aq-opt-text">…</span></button>
-      </div>
-
-      <div class="aq-time-context aq-hidden" id="aq-time-context">
-        <div class="aq-time-context-title">You took longer than usual.</div>
-        <p class="aq-time-context-text">Was that because you were thinking, or because you got distracted?</p>
-        <div class="aq-time-context-actions">
-          <button class="aq-btn-support" id="aq-time-thinking" type="button">I was thinking</button>
-          <button class="aq-btn-support" id="aq-time-distracted" type="button">I got distracted</button>
-          <button class="aq-btn-support aq-btn-support-subtle" id="aq-time-skip" type="button">Skip</button>
-        </div>
-      </div>
-
-      <!-- Feedback -->
-      <div class="aq-feedback aq-hidden" id="aq-feedback">
-        <div class="aq-feedback-banner" id="aq-feedback-banner">
-          <span class="aq-feedback-icon" id="aq-feedback-icon">✓</span>
-          <span class="aq-feedback-label" id="aq-feedback-label">Correct!</span>
-        </div>
-        <div class="aq-explanation" id="aq-explanation"></div>
-        <div class="aq-mastery-row">
-          <span class="aq-mastery-label">Topic mastery</span>
-          <div class="aq-mastery-track">
-            <div class="aq-mastery-fill" id="aq-mastery-fill" style="width:50%"></div>
+      <div class="aq-split">
+        <!-- The question. It never moves. -->
+        <div class="aq-split-main">
+          <p class="aq-quiz-topic" id="aq-badge-topic">Topic</p>
+          <h2 class="aq-quiz-question" id="aq-question-text" tabindex="-1">Loading…</h2>
+          <div class="aq-options" role="group" aria-labelledby="aq-question-text">
+          <button type="button" class="aq-opt" id="aq-opt-A" aria-pressed="false">
+            <span class="aq-opt-key">A</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
+          </button>
+          <button type="button" class="aq-opt" id="aq-opt-B" aria-pressed="false">
+            <span class="aq-opt-key">B</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
+          </button>
+          <button type="button" class="aq-opt" id="aq-opt-C" aria-pressed="false">
+            <span class="aq-opt-key">C</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
+          </button>
+          <button type="button" class="aq-opt" id="aq-opt-D" aria-pressed="false">
+            <span class="aq-opt-key">D</span><span class="aq-opt-text">…</span><span class="aq-opt-note"></span>
+          </button>
           </div>
-          <span class="aq-mastery-val" id="aq-mastery-pct">50%</span>
-          <span class="aq-mastery-change aq-hidden" id="aq-mastery-change"></span>
         </div>
-        <p class="aq-mastery-reason aq-hidden" id="aq-mastery-reason" role="status"></p>
 
-        <div class="aq-next-step aq-next-step-momentum aq-hidden" id="aq-next-step-panel">
-          <span class="aq-next-step-label" id="aq-next-step-label">Next best step</span>
-          <div class="aq-next-step-body">
-            <div class="aq-next-step-copy">
-              <h3 class="aq-next-step-title" id="aq-next-step-title">Keep the momentum going</h3>
-              <p class="aq-next-step-text" id="aq-next-step-text">You are ready to continue, so the best next step is
-                the next question.</p>
+        <!-- Before the answer: why this question. After it: what happened and what is next. -->
+        <div class="aq-split-side">
+          <div class="aq-side-note aq-hidden" id="aq-recovery-intro">
+            <strong id="aq-recovery-intro-label">Short reminder</strong>
+            <p id="aq-recovery-intro-text"></p>
+          </div>
+
+          <div class="aq-verdict aq-hidden" id="aq-feedback">
+            <div class="aq-verdict-head">
+            <svg class="aq-verdict-icon aq-verdict-right" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12.5l5.5 5.5L20 7"></path></svg>
+            <svg class="aq-verdict-icon aq-verdict-wrong" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              <h3 class="aq-verdict-title" id="aq-feedback-label" tabindex="-1">Correct</h3>
+              <button type="button" class="aq-text-btn aq-verdict-audio" id="aq-btn-read-explanation">Read aloud</button>
             </div>
-            <div class="aq-next-step-actions">
-              <div class="aq-next-step-primary" id="aq-next-step-primary"></div>
-              <div class="aq-next-step-secondary" id="aq-next-step-secondary"></div>
+            <div class="aq-explanation" id="aq-explanation"></div>
+            <p class="aq-side-error aq-hidden" id="aq-explain-status" role="alert"></p>
+          </div>
+
+          <div class="aq-level aq-hidden" id="aq-level">
+            <div class="aq-level-head">
+              <span class="aq-level-name">Your level in this topic</span>
+              <span class="aq-level-value"><strong id="aq-level-now"></strong> <strong id="aq-level-change"></strong></span>
+            </div>
+            <div class="aq-level-line" id="aq-level-line" aria-hidden="true"></div>
+            <p class="aq-level-text" id="aq-level-text"></p>
+          </div>
+
+          <p class="aq-side-error aq-hidden" id="aq-question-error" role="alert"></p>
+
+          <div class="aq-side-end aq-hidden" id="aq-time-context">
+            <p class="aq-ask-title">That took longer than usual. What happened?</p>
+            <div class="aq-choice-row">
+              <button type="button" class="aq-choice" id="aq-time-thinking">I was thinking</button>
+              <button type="button" class="aq-choice" id="aq-time-distracted">I got distracted</button>
+              <button type="button" class="aq-choice" id="aq-time-skip">Skip</button>
             </div>
           </div>
-        </div>
 
-        <div class="aq-support-row" id="aq-support-row"></div>
+          <div class="aq-side-end" id="aq-ask">
+            <div id="aq-confidence-box">
+              <p class="aq-ask-title" id="aq-confidence-title">How sure are you? <span>Optional</span></p>
+              <div class="aq-choice-row" role="group" aria-labelledby="aq-confidence-title">
+                <button type="button" class="aq-choice" id="aq-confidence-low" aria-pressed="false">Not sure</button>
+                <button type="button" class="aq-choice" id="aq-confidence-medium" aria-pressed="false">Somewhat</button>
+                <button type="button" class="aq-choice" id="aq-confidence-high" aria-pressed="false">Very sure</button>
+              </div>
+            </div>
+            <button type="button" class="aq-main-btn" id="aq-btn-check" disabled>Choose an answer</button>
+            <p class="aq-ask-hint aq-hidden" id="aq-instant-hint">Choosing an answer sends it right away.</p>
+          </div>
 
-        <div class="aq-narrative-bridge aq-hidden" id="aq-narrative-bridge">
-          <span class="aq-narrative-label" id="aq-narrative-label">Why and what is the next step?</span>
-          <p class="aq-narrative-text" id="aq-narrative-text">—</p>
-        </div>
-
-        <div class="aq-recovery-card aq-hidden" id="aq-recovery-card">
-          <div class="aq-recovery-card-title" id="aq-recovery-card-title">Need a guided step?</div>
-          <p class="aq-recovery-card-text" id="aq-recovery-card-text">
-            You seem to be struggling with this concept. I can simplify it and give you one focused recovery question
-            before we continue.
-          </p>
-          <div class="aq-recovery-card-actions" id="aq-recovery-card-actions">
-            <button class="aq-btn aq-btn-primary" id="aq-btn-recovery-start" data-aq-action="start_recovery"
-              type="button">Try guided step</button>
-            <button class="aq-btn aq-btn-ghost" id="aq-btn-recovery-skip" data-aq-action="continue_normally"
-              type="button">Continue normally</button>
+          <div class="aq-side-end aq-hidden" id="aq-next-step-panel">
+            <div class="aq-next-main" id="aq-next-step-primary"></div>
+            <p class="aq-next-why" id="aq-next-step-text"></p>
+            <div class="aq-next-more" id="aq-next-step-secondary"></div>
           </div>
         </div>
-
-        <button class="aq-btn aq-btn-primary" id="aq-btn-next">Next Question →</button>
       </div>
     </div>
   </div>
 
   <!-- ── WORKED EXAMPLE ─────────────────────────────────────────────── -->
   <div class="aq-screen aq-hidden" id="aq-screen-worked-example">
-    <div class="aq-progress-strip">
-      <div class="aq-progress-fill" id="aq-worked-progress-bar" style="width:0%"></div>
-    </div>
-
-    <div class="aq-q-meta">
-      <span class="aq-tag aq-tag-topic" id="aq-worked-badge-topic">Topic</span>
-      <span class="aq-q-counter" id="aq-worked-counter">Worked example</span>
-      <span class="aq-tag aq-tag-diff" id="aq-worked-badge-diff">Medium</span>
-    </div>
-
-    <div class="aq-q-card aq-worked-screen-card">
-      <div class="aq-worked-screen-header">
-        <span class="aq-worked-screen-eyebrow">Worked example</span>
-        <h2 class="aq-worked-screen-title" id="aq-worked-screen-title">Worked example</h2>
-        <p class="aq-worked-screen-subtitle" id="aq-worked-screen-subtitle">Here’s a solved example before you try
-          again.</p>
+    <div class="aq-quiz">
+      <div class="aq-quiz-bar">
+        <span class="aq-quiz-count" id="aq-worked-counter">Guided step: solved example</span>
       </div>
 
-      <div class="aq-worked-screen-section">
-        <span class="aq-worked-example-label">Example question</span>
-        <p class="aq-q-text aq-worked-screen-question" id="aq-worked-screen-question">—</p>
-      </div>
+      <div class="aq-split">
+        <div class="aq-split-main">
+          <p class="aq-quiz-topic" id="aq-worked-badge-topic">Topic</p>
+          <h2 class="aq-quiz-question" id="aq-worked-screen-question" tabindex="-1">—</h2>
+          <div class="aq-options" id="aq-worked-screen-options"></div>
+        </div>
 
-      <div class="aq-worked-screen-section">
-        <span class="aq-worked-example-label">Answer options</span>
-        <div class="aq-options aq-worked-screen-options" id="aq-worked-screen-options"></div>
-      </div>
-
-      <div class="aq-worked-screen-section aq-worked-screen-steps-wrap">
-        <span class="aq-worked-example-label">Worked through</span>
-        <ol class="aq-worked-example-steps" id="aq-worked-screen-steps"></ol>
-      </div>
-
-      <p class="aq-worked-example-note aq-hidden" id="aq-worked-screen-note">—</p>
-      <div class="aq-worked-screen-status aq-hidden" id="aq-worked-screen-status"></div>
-
-      <div class="aq-recovery-card-actions aq-worked-screen-actions">
-        <button class="aq-btn aq-btn-ghost" id="aq-btn-worked-example-continue" type="button">Continue to quiz</button>
-        <button class="aq-btn aq-btn-primary" id="aq-btn-worked-example-practice" type="button">Practice one
-          yourself</button>
+        <div class="aq-split-side">
+          <div class="aq-side-note">
+            <strong id="aq-worked-screen-title">Worked example</strong>
+            <p id="aq-worked-screen-subtitle"></p>
+          </div>
+          <ol class="aq-explanation-step-list" id="aq-worked-screen-steps"></ol>
+          <p class="aq-level-text aq-hidden" id="aq-worked-screen-note"></p>
+          <p class="aq-side-error aq-hidden" id="aq-worked-screen-status" role="alert"></p>
+          <div class="aq-side-end">
+            <div class="aq-next-main">
+              <button type="button" class="aq-main-btn" id="aq-btn-worked-example-practice">Try one yourself</button>
+              <button type="button" class="aq-second-btn" id="aq-btn-worked-example-continue">Next question</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

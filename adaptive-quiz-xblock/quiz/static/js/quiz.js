@@ -26,6 +26,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   var SHORT_READING_SLIP_THRESHOLD_MS = 6 * 1000;
 
   var MAX_Q = initArgs.max_questions || 10;
+  var settings = initArgs.settings || { answer_mode: 'check', ask_confidence: true };
   var DISPLAY_NAME = initArgs.display_name || 'GUC StudyPath';
 
   var urlStart = runtime.handlerUrl(element, 'start_session');
@@ -51,6 +52,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   var urlFinalizeSession = runtime.handlerUrl(element, 'finalize_session');
   var urlGetResumableSession = runtime.handlerUrl(element, 'get_resumable_session');
   var urlResumeSession = runtime.handlerUrl(element, 'resume_session');
+  var urlSaveSettings = runtime.handlerUrl(element, 'save_settings');
   var urlRetireResumableSession = runtime.handlerUrl(element, 'retire_resumable_session');
 
   var state = {
@@ -60,7 +62,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     questionsSeenSoFar: initArgs.questions_seen || 0,
     sessionScore: initArgs.session_score || 0,
     lastTopic: '—',
-    lastMasteryPct: 50,
+    level: null,
     lastDifficulty: 3,
     maxQuestionsCurrent: initArgs.max_questions || 10,
     dashboardOrigin: 'start',
@@ -80,9 +82,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     pendingAnswerKey: null,
     pendingTimeSpentMs: null,
     selectedConfidence: null,
-    confidenceHiddenForQuestion: false,
-    confidenceHiddenForSession: false,
-    confidenceDismissMenuOpen: false,
+    chosenKey: null,
+    chosenAt: null,
     resumePromptSession: null,
     resumeActionPending: false,
     singleCourseFlow: false,
@@ -123,6 +124,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     totalQuestions: 3,
     answered: false,
     questionStart: null,
+    chosenKey: null,
+    chosenAt: null,
     summaryPerItem: {},    // content_id → {title, correct, total, baseline, label, topicMasteries}
   };
 
@@ -136,24 +139,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     }, 0);
   }
 
-  function getDiagnosticAnsweredBeforeCurrent() {
-    var sum = 0;
-    for (var i = 0; i < diagState.itemIndex; i++) {
-      sum += getDiagnosticTargetForItem(diagState.items[i]);
-    }
-    return sum;
-  }
-
   function $(sel) { return element.querySelector(sel); }
 
   function supportsSpeechSynthesis() {
     return !!(window.speechSynthesis && window.SpeechSynthesisUtterance);
-  }
-
-  function getReadAloudButtonMarkup() {
-    return '<div class="aq-explanation-actions">' +
-      '<button class="aq-explanation-audio-btn" id="aq-btn-read-explanation" type="button">Read aloud</button>' +
-      '</div>';
   }
 
   function cleanSpeechPart(text) {
@@ -163,41 +152,9 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   function getCurrentExplanationSpeechText() {
     var expEl = $('#aq-explanation');
     if (!expEl) return '';
-
-    var parts = [];
-    var mode = expEl.getAttribute('data-explanation-mode') || '';
-
-    function addText(text) {
-      var cleaned = cleanSpeechPart(text);
-      if (cleaned) parts.push(cleaned);
-    }
-
-    if (mode === 'step_by_step_explanation') {
-      addText(expEl.getAttribute('data-explanation-intro'));
-      Array.prototype.forEach.call(expEl.querySelectorAll('.aq-explanation-step'), function (step) {
-        addText(step.querySelector('.aq-explanation-step-title') &&
-          step.querySelector('.aq-explanation-step-title').textContent);
-        addText(step.querySelector('.aq-explanation-step-text') &&
-          step.querySelector('.aq-explanation-step-text').textContent);
-      });
-      addText(expEl.getAttribute('data-explanation-takeaway'));
-      if (parts.length) return parts.join('. ');
-    }
-
-    addText(expEl.querySelector('.aq-explanation-title') &&
-      expEl.querySelector('.aq-explanation-title').textContent);
-    addText(expEl.getAttribute('data-explanation-body'));
-    addText(expEl.getAttribute('data-explanation-takeaway'));
-
-    if (!parts.length) {
-      var clone = expEl.cloneNode(true);
-      Array.prototype.forEach.call(clone.querySelectorAll('button, .aq-explanation-actions, .aq-explanation-label'), function (node) {
-        node.parentNode.removeChild(node);
-      });
-      addText(clone.textContent);
-    }
-
-    return parts.join('. ');
+    var title = expEl.querySelector('.aq-explanation-title');
+    return [cleanSpeechPart(title && title.textContent), cleanSpeechPart(expEl.getAttribute('data-explanation-body'))]
+      .filter(Boolean).join('. ');
   }
 
   function updateReadAloudButtonState() {
@@ -301,11 +258,242 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     if (name !== 'question' && state.readingExplanation) {
       stopExplanationReadAloud();
     }
+    closeSettings();
     SCREENS.forEach(function (s) {
       var el = element.querySelector('#aq-screen-' + s);
       if (el) el.classList.toggle('aq-hidden', s !== name);
     });
     updateHomeButtonVisibility(name);
+  }
+
+  // Moves the keyboard and the screen reader to new content, and scrolls to it if needed.
+  function focusOn(sel) {
+    var el = $(sel);
+    if (el) el.focus();
+  }
+
+  function showMessage(sel, message) {
+    var el = $(sel);
+    if (!el) return;
+    el.textContent = message || '';
+    el.classList.toggle('aq-hidden', !message);
+  }
+
+  // ── Settings ───────────────────────────────────────────────────────
+  function settingsButtons() {
+    return Array.prototype.slice.call(element.querySelectorAll('[data-aq-settings]'));
+  }
+
+  function openSettings() {
+    var form = $('#aq-settings');
+    if (!form) return;
+    form.elements.answer_mode.value = settings.answer_mode;
+    form.elements.ask_confidence.checked = settings.ask_confidence;
+    showMessage('#aq-settings-status', '');
+    form.classList.remove('aq-hidden');
+    settingsButtons().forEach(function (btn) { btn.setAttribute('aria-expanded', 'true'); });
+    focusOn('#aq-settings-title');
+  }
+
+  function closeSettings(returnFocus) {
+    var form = $('#aq-settings');
+    if (!form || form.classList.contains('aq-hidden')) return;
+    form.classList.add('aq-hidden');
+    settingsButtons().forEach(function (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+      if (returnFocus && btn.offsetParent) btn.focus();
+    });
+  }
+
+  function saveSettings() {
+    var form = $('#aq-settings');
+    settings = {
+      answer_mode: form.elements.answer_mode.value,
+      ask_confidence: form.elements.ask_confidence.checked
+    };
+    if (!settings.ask_confidence) state.selectedConfidence = null;
+    renderAsk();
+    renderDiagnosticAsk();
+    jQuery.ajax({
+      type: 'POST', url: urlSaveSettings,
+      data: JSON.stringify(settings), contentType: 'application/json',
+      success: function (data) {
+        showMessage('#aq-settings-status', data && data.success
+          ? 'Saved for all your quizzes.'
+          : 'In use now, but it could not be saved for next time.');
+      },
+      error: function () { showMessage('#aq-settings-status', 'In use now, but it could not be saved for next time.'); }
+    });
+  }
+
+  // ── Level line ─────────────────────────────────────────────────────
+  // One line for both mastery and difficulty. startsAt is the mastery, in percent, from
+  // which select_difficulty() in the backend picks that difficulty (a test compares them).
+  var LEVELS = [
+    { name: 'Very easy', startsAt: 0 },
+    { name: 'Easy', startsAt: 48 },
+    { name: 'Medium', startsAt: 61 },
+    { name: 'Hard', startsAt: 73 },
+    { name: 'Very hard', startsAt: 86 }
+  ];
+
+  function levelIndex(pct) {
+    var index = 0;
+    LEVELS.forEach(function (level, i) { if (pct >= level.startsAt) index = i; });
+    return index;
+  }
+
+  function levelLineHtml(now, before) {
+    var current = levelIndex(now);
+    function percent(value) { return Math.max(0, Math.min(100, value)) + '%'; }
+    var zones = '';
+    var names = '';
+    LEVELS.forEach(function (level, i) {
+      var end = i + 1 < LEVELS.length ? LEVELS[i + 1].startsAt : 100;
+      var width = ' style="width:' + (end - level.startsAt) + '%"';
+      var isNamed = i === current || i === current + 1 || i === LEVELS.length - 1;
+      zones += '<span' + width + (i === current ? ' class="is-current"' : '') + '></span>';
+      names += '<span' + width + (i === current ? ' class="is-current"' : '') + '>' + (isNamed ? level.name : '') + '</span>';
+    });
+    var change = typeof before === 'number' && before !== now
+      ? '<span class="aq-level-moved ' + (now > before ? 'is-up' : 'is-down') + '" style="left:' +
+        percent(Math.min(now, before)) + ';width:' + percent(Math.abs(now - before)) + '"></span>'
+      : '';
+    return '<div class="aq-level-zones">' + zones + '</div>' + change +
+      '<span class="aq-level-mark" style="left:' + percent(now) + '"></span>' +
+      '<div class="aq-level-names">' + names + '</div>';
+  }
+
+  function nextLevelText(pct) {
+    var next = LEVELS[levelIndex(pct) + 1];
+    return next ? next.name + ' questions start at ' + next.startsAt + '%.' : '';
+  }
+
+  // level: { now, before, change } in percent. Without a level, the line stays hidden.
+  function renderLevel(level, text) {
+    var box = $('#aq-level');
+    if (!box) return;
+    box.classList.toggle('aq-hidden', !level);
+    if (!level) return;
+
+    $('#aq-level-now').textContent = level.now + '%';
+    var changeEl = $('#aq-level-change');
+    changeEl.textContent = level.change || '';
+    changeEl.className = level.change && level.change.charAt(0) === '+' ? 'is-up' : 'is-down';
+    $('#aq-level-line').innerHTML = levelLineHtml(level.now, level.before);
+    $('#aq-level-text').textContent = text;
+  }
+
+  function renderLevelBeforeAnswer(question) {
+    if (typeof question.topic_mastery !== 'number') {
+      state.level = null;
+      renderLevel(null);
+      return;
+    }
+    var now = Math.round(question.topic_mastery * 100);
+    state.level = now;
+    if (question.is_recovery_step) {
+      renderLevel({ now: now }, 'This is practice only. It does not change your level.');
+      return;
+    }
+    var difficulty = Math.max(1, Math.min(5, question.difficulty || 3)) - 1;
+    var fit = difficulty === levelIndex(now)
+      ? ', which fits your level. '
+      : difficulty > levelIndex(now) ? ', a step above your level. ' : ', a step below your level. ';
+    var name = LEVELS[difficulty].name.toLowerCase();
+    renderLevel({ now: now },
+      'This is ' + (name === 'easy' ? 'an ' : 'a ') + name + ' question' + fit + nextLevelText(now));
+  }
+
+  function renderLevelAfterAnswer(data) {
+    if (data.recovery_step_result || typeof data.updated_mastery !== 'number') return;
+
+    var now = Math.round(data.updated_mastery * 100);
+    if (typeof data.mastery_change !== 'number') {
+      renderLevel({ now: now }, nextLevelText(now));
+      return;
+    }
+    // Compare the rounded values, so the change always agrees with the numbers shown.
+    var before = Math.round((data.updated_mastery - data.mastery_change) * 100);
+    var points = Math.abs(now - before) || Math.abs(data.mastery_change * 100).toFixed(1);
+    var sign = data.mastery_change > 0 ? '+' : data.mastery_change < 0 ? '−' : '';
+    var text = data.mastery_reason || '';
+    if (levelIndex(now) > levelIndex(before)) {
+      text += ' You reached the ' + LEVELS[levelIndex(now)].name.toLowerCase() + ' level.';
+    } else if (!text) {
+      text = nextLevelText(now);
+    }
+    renderLevel({ now: now, before: before, change: sign ? sign + points + '%' : '' }, text.trim());
+  }
+
+  // ── Answer choices, shared by the quiz and the starting-level questions ──
+  function renderOptions(prefix, options, onChoose) {
+    ['A', 'B', 'C', 'D'].forEach(function (key) {
+      var btn = $(prefix + key);
+      if (!btn) return;
+      btn.querySelector('.aq-opt-text').textContent = options[key] || '';
+      btn.querySelector('.aq-opt-note').textContent = '';
+      btn.className = 'aq-opt';
+      btn.disabled = false;
+      btn.setAttribute('aria-pressed', 'false');
+      btn.onclick = function () { onChoose(key); };
+    });
+  }
+
+  function markChosen(prefix, chosenKey) {
+    ['A', 'B', 'C', 'D'].forEach(function (key) {
+      var btn = $(prefix + key);
+      if (!btn) return;
+      btn.classList.toggle('selected', key === chosenKey);
+      btn.setAttribute('aria-pressed', key === chosenKey ? 'true' : 'false');
+    });
+  }
+
+  function lockOptions(prefix, isLocked) {
+    ['A', 'B', 'C', 'D'].forEach(function (key) {
+      var btn = $(prefix + key);
+      if (btn) btn.disabled = isLocked;
+    });
+  }
+
+  function markResult(prefix, chosenKey, correctKey) {
+    ['A', 'B', 'C', 'D'].forEach(function (key) {
+      var btn = $(prefix + key);
+      if (!btn) return;
+      btn.classList.remove('selected');
+      btn.classList.toggle('correct', key === correctKey);
+      btn.classList.toggle('incorrect', key === chosenKey && key !== correctKey);
+      btn.classList.toggle('is-other', key !== chosenKey && key !== correctKey);
+      btn.querySelector('.aq-opt-note').textContent = key === chosenKey
+        ? 'Your answer'
+        : key === correctKey ? 'Correct answer' : '';
+    });
+  }
+
+  function renderVerdict(boxSel, titleSel, isCorrect, title) {
+    var box = $(boxSel);
+    box.classList.toggle('is-correct', isCorrect);
+    box.classList.toggle('is-wrong', !isCorrect);
+    box.classList.remove('aq-hidden');
+    $(titleSel).textContent = title || (isCorrect ? 'Correct' : 'Not quite');
+  }
+
+  function renderSteps(sel, done, total) {
+    var wrap = $(sel);
+    if (!wrap) return;
+    var html = '';
+    for (var i = 0; i < total; i += 1) {
+      html += '<span class="' + (i < done ? 'is-done' : i === done ? 'is-current' : '') + '"></span>';
+    }
+    wrap.innerHTML = html;
+  }
+
+  function renderCheckButton(sel, chosenKey, isSending) {
+    var btn = $(sel);
+    if (!btn) return;
+    btn.disabled = !chosenKey || isSending;
+    btn.textContent = isSending ? 'Checking…' : chosenKey ? 'Check answer' : 'Choose an answer';
+    btn.classList.toggle('aq-hidden', settings.answer_mode === 'instant' && !chosenKey);
   }
 
   function setLoading(msg) {
@@ -1227,178 +1415,49 @@ if (textEl) {
 
   // ── Question rendering ──────────────────────────────────────────────
   function updateHeader(question, seenNow) {
-    var topicBadge = $('#aq-badge-topic');
-    var diffBadge = $('#aq-badge-diff');
+    var topic = $('#aq-badge-topic');
     var counter = $('#aq-counter');
-    var progress = $('#aq-progress-bar');
-    if (topicBadge) {
-      topicBadge.textContent = question.topic || 'General';
-      topicBadge.title = question.topic || 'General';
-    }
+    if (topic) topic.textContent = question.topic || 'General';
     if (counter) {
       counter.textContent = question.is_recovery_step
-        ? 'Guided step'
-        : (seenNow + 1) + ' / ' + state.maxQuestionsCurrent;
+        ? 'Guided step: your turn'
+        : 'Question ' + (seenNow + 1) + ' of ' + state.maxQuestionsCurrent;
     }
-    if (diffBadge) {
-      var d = question.difficulty || 3;
-      diffBadge.textContent = DIFF_LABEL[d] || 'Medium';
-      diffBadge.className = 'aq-tag aq-tag-diff ' + (DIFF_CLASS[d] || '');
-      // retrigger animation
-      diffBadge.style.animation = 'none';
-      void diffBadge.offsetWidth;
-      diffBadge.style.animation = '';
-    }
-    if (progress)
-      progress.style.width = Math.round((seenNow / state.maxQuestionsCurrent) * 100) + '%';
+    renderSteps('#aq-progress-steps', seenNow, state.maxQuestionsCurrent);
   }
 
   function renderRecoveryIntro(question) {
-    var wrap = $('#aq-recovery-intro');
-    var label = $('#aq-recovery-intro-label');
-    var text = $('#aq-recovery-intro-text');
-    if (!wrap || !label || !text) return;
-
-    if (question && question.is_recovery_step) {
-      label.textContent = question.recovery_intro_title || 'Guided recovery step';
-      text.textContent = question.recovery_intro_text || 'Let\'s simplify the idea before one focused recovery question.';
-      wrap.classList.remove('aq-hidden');
-      return;
-    }
-
-    label.textContent = 'Guided recovery step';
-    text.textContent = 'Let\'s simplify the idea before one focused recovery question.';
-    wrap.classList.add('aq-hidden');
+    var isGuided = !!(question && question.is_recovery_step && question.recovery_intro_text);
+    $('#aq-recovery-intro').classList.toggle('aq-hidden', !isGuided);
+    if (!isGuided) return;
+    $('#aq-recovery-intro-label').textContent = question.recovery_intro_title || 'Short reminder';
+    $('#aq-recovery-intro-text').textContent = question.recovery_intro_text;
   }
 
-  function resetConfidenceSessionState() {
-    state.selectedConfidence = null;
-    state.confidenceHiddenForQuestion = false;
-    state.confidenceHiddenForSession = false;
-    state.confidenceDismissMenuOpen = false;
-    renderConfidenceUi();
-  }
-
-  function resetConfidenceQuestionState() {
-    state.selectedConfidence = null;
-    state.confidenceHiddenForQuestion = false;
-    state.confidenceDismissMenuOpen = false;
-    renderConfidenceUi();
-  }
-
-  function shouldShowConfidenceUi() {
-    return !state.confidenceHiddenForSession && !state.confidenceHiddenForQuestion && !state.answered;
-  }
-
-  function closeConfidenceDismissMenu() {
-    if (!state.confidenceDismissMenuOpen) return;
-    state.confidenceDismissMenuOpen = false;
-    renderConfidenceUi();
-  }
-
-  function renderConfidenceUi() {
-    var box = $('#aq-confidence-box');
-    var menu = $('#aq-confidence-dismiss-menu');
-    if (!box || !menu) return;
-
-    var visible = shouldShowConfidenceUi();
-    box.classList.toggle('aq-hidden', !visible);
-    menu.classList.toggle('aq-hidden', !state.confidenceDismissMenuOpen || !visible);
-
+  // The part of the panel where the learner says how sure they are and sends the answer.
+  function renderAsk() {
+    var ask = $('#aq-ask');
+    if (!ask) return;
+    var isWaiting = state.answered && !state.feedbackShown;
+    ask.classList.toggle('aq-hidden', !!state.feedbackShown || !!state.pendingAnswerKey);
+    $('#aq-confidence-box').classList.toggle('aq-hidden', !settings.ask_confidence || isWaiting);
+    $('#aq-instant-hint').classList.toggle('aq-hidden', settings.answer_mode !== 'instant' || !!state.chosenKey);
     ['low', 'medium', 'high'].forEach(function (level) {
-      var chip = $('#aq-confidence-' + level);
-      if (!chip) return;
-      chip.classList.toggle('is-active', state.selectedConfidence === level);
+      $('#aq-confidence-' + level).setAttribute('aria-pressed', state.selectedConfidence === level ? 'true' : 'false');
     });
+    renderCheckButton('#aq-btn-check', state.chosenKey, isWaiting);
   }
 
   function setConfidenceSelection(confidence) {
-    if (!shouldShowConfidenceUi()) return;
-    state.selectedConfidence = confidence;
-    renderConfidenceUi();
+    if (state.answered) return;
+    state.selectedConfidence = state.selectedConfidence === confidence ? null : confidence;
+    renderAsk();
   }
 
-  function toggleConfidenceDismissMenu() {
-    if (!shouldShowConfidenceUi()) return;
-    state.confidenceDismissMenuOpen = !state.confidenceDismissMenuOpen;
-    renderConfidenceUi();
-  }
-
-  function handleConfidenceDismiss(action) {
-    if (action === 'question') {
-      state.selectedConfidence = null;
-      state.confidenceHiddenForQuestion = true;
-    } else if (action === 'session') {
-      state.selectedConfidence = null;
-      state.confidenceHiddenForSession = true;
-      state.confidenceHiddenForQuestion = false;
-    }
-    state.confidenceDismissMenuOpen = false;
-    renderConfidenceUi();
-  }
-
-  function hideRecoveryCard() {
-    var card = $('#aq-recovery-card');
-    var actions = $('#aq-recovery-card-actions');
-    var nextBtn = $('#aq-btn-next');
-    if (card) {
-      card.classList.add('aq-hidden');
-      card.classList.remove('aq-recovery-card-loading');
-      card.classList.remove('is-passive');
-    }
-    if (actions) actions.classList.remove('aq-hidden');
-    if (nextBtn) nextBtn.classList.remove('aq-hidden');
-    state.recoveryStartPending = false;
-  }
-
-  function showRecoveryCard(data) {
-    var card = $('#aq-recovery-card');
-    var actions = $('#aq-recovery-card-actions');
-    var title = $('#aq-recovery-card-title');
-    var text = $('#aq-recovery-card-text');
-    var nextBtn = $('#aq-btn-next');
-    var startBtn = $('#aq-btn-recovery-start');
-    var skipBtn = $('#aq-btn-recovery-skip');
-    if (!card || !text) return;
-
-    if (title) title.textContent = 'Guided support is available';
-    text.textContent = data.recovery_message || 'You seem to be struggling with this concept. I can simplify it and give you one focused recovery question before we continue.';
-    card.classList.remove('aq-hidden');
-    card.classList.remove('aq-recovery-card-loading');
-    card.classList.add('is-passive');
-    if (actions) actions.classList.add('aq-hidden');
-    if (startBtn) {
-      startBtn.disabled = false;
-      startBtn.textContent = 'Try guided step';
-    }
-    if (skipBtn) {
-      skipBtn.disabled = false;
-      skipBtn.textContent = 'Continue normally';
-    }
-    if (nextBtn) nextBtn.classList.add('aq-hidden');
-    state.recoveryStartPending = false;
-  }
-
-  function setRecoveryCardLoading(isLoading, activeAction) {
-    var card = $('#aq-recovery-card');
-    var startBtn = $('#aq-btn-recovery-start');
-    var skipBtn = $('#aq-btn-recovery-skip');
-    if (card) card.classList.toggle('aq-recovery-card-loading', !!isLoading);
-    if (startBtn) {
-      startBtn.disabled = !!isLoading;
-      startBtn.textContent = isLoading && activeAction === 'start'
-        ? 'Preparing worked example…'
-        : 'Try guided step';
-    }
-    if (skipBtn) {
-      skipBtn.disabled = !!isLoading;
-      skipBtn.textContent = isLoading && activeAction === 'continue'
-        ? 'Continuing normally…'
-        : 'Continue normally';
-    }
-    setAdaptiveActionButtonState('start_recovery', !!isLoading, activeAction === 'start' ? 'Preparing worked example…' : null);
-    setAdaptiveActionButtonState('continue_normally', !!isLoading, activeAction === 'continue' ? 'Continuing normally…' : null);
-    state.recoveryStartPending = !!isLoading;
+  function setRecoveryLoading(isLoading, activeAction) {
+    setAdaptiveActionButtonState('start_recovery', isLoading, activeAction === 'start' ? 'Preparing an example…' : null);
+    setAdaptiveActionButtonState('continue_normally', isLoading, activeAction === 'continue' ? 'One moment…' : null);
+    state.recoveryStartPending = isLoading;
   }
 
   function cloneFeedbackContextData(data) {
@@ -1500,63 +1559,12 @@ if (textEl) {
     };
   }
 
-  function cloneAnswerMetaForFeedback(answerMeta, selectedKey) {
-    answerMeta = answerMeta || {};
-    var normalizedConfidence = normalizeSubmittedConfidence(answerMeta.confidence);
-    return {
-      selectedKey: selectedKey || answerMeta.selectedKey || null,
-      timeSpentMs: typeof answerMeta.timeSpentMs === 'number' ? answerMeta.timeSpentMs : null,
-      timeContext: answerMeta.timeContext || null,
-      confidence: normalizedConfidence.confidence || null,
-      confidenceProvided: normalizedConfidence.confidenceProvided
-    };
-  }
-
-  function restoreFeedbackAfterRecoveryDecline() {
-    if (!state.lastFeedbackContext || !state.lastFeedbackContext.data) {
-      hideRecoveryCard();
-      showScreen('question');
-      return;
-    }
-
-    var preservedExplanation = getExplanationTextFromEl();
-    var restoredData = Object.assign({}, cloneFeedbackContextData(state.lastFeedbackContext.data), {
-      recovery_step_available: false,
-      recovery_message: null,
-      recovery_reason: null,
-      recovery_topic: null
-    });
-    state.lastFeedbackContext.data = cloneFeedbackContextData(restoredData);
-    if (state.lastFeedbackContext.answerMeta) {
-      state.lastAnswerMeta = cloneAnswerMetaForFeedback(
-        state.lastFeedbackContext.answerMeta,
-        state.lastFeedbackContext.selectedKey
-      );
-    }
-
-    renderFeedback(restoredData, state.lastFeedbackContext.selectedKey, {
-      isRestoredFeedback: true,
-      preserveExplanationText: preservedExplanation
-    });
-    showScreen('question');
-  }
-
-  function getWorkedExampleStatusEl() {
-    return $('#aq-worked-screen-status');
-  }
-
   function hideWorkedExampleStatus() {
-    var statusEl = getWorkedExampleStatusEl();
-    if (!statusEl) return;
-    statusEl.textContent = '';
-    statusEl.classList.add('aq-hidden');
+    showMessage('#aq-worked-screen-status', '');
   }
 
   function showWorkedExampleStatus(message) {
-    var statusEl = getWorkedExampleStatusEl();
-    if (!statusEl) return;
-    statusEl.textContent = message || '';
-    statusEl.classList.remove('aq-hidden');
+    showMessage('#aq-worked-screen-status', message);
   }
 
   function setWorkedExampleActionLoading(isLoading, action) {
@@ -1566,21 +1574,19 @@ if (textEl) {
       continueBtn.disabled = !!isLoading;
       continueBtn.textContent = isLoading && action === 'continue'
         ? 'Returning to quiz…'
-        : 'Continue to quiz';
+        : 'Next question';
     }
     if (practiceBtn) {
       practiceBtn.disabled = !!isLoading;
       practiceBtn.textContent = isLoading && action === 'practice'
         ? 'Preparing practice question…'
-        : 'Practice one yourself';
+        : 'Try one yourself';
     }
     state.recoveryStartPending = !!isLoading;
   }
 
   function renderWorkedExampleScreen(primer) {
     var topicBadge = $('#aq-worked-badge-topic');
-    var diffBadge = $('#aq-worked-badge-diff');
-    var progress = $('#aq-worked-progress-bar');
     var titleEl = $('#aq-worked-screen-title');
     var subtitleEl = $('#aq-worked-screen-subtitle');
     var questionEl = $('#aq-worked-screen-question');
@@ -1594,14 +1600,6 @@ if (textEl) {
     setWorkedExampleActionLoading(false);
 
     if (topicBadge) topicBadge.textContent = (primer && primer.topic) || (state.currentQuestion && state.currentQuestion.topic) || 'General';
-    if (diffBadge) {
-      var d = (primer && primer.difficulty) || 3;
-      diffBadge.textContent = DIFF_LABEL[d] || 'Medium';
-      diffBadge.className = 'aq-tag aq-tag-diff ' + (DIFF_CLASS[d] || '');
-    }
-    if (progress) {
-      progress.style.width = Math.round((state.questionsSeenSoFar / state.maxQuestionsCurrent) * 100) + '%';
-    }
     if (titleEl) titleEl.textContent = (primer && primer.title) || 'Worked example';
     if (subtitleEl) subtitleEl.textContent = (primer && primer.intro_text) || 'Here’s a solved example before you try again.';
     questionEl.textContent = (primer && primer.question_text) || 'Example unavailable.';
@@ -1614,11 +1612,12 @@ if (textEl) {
       if (!options[key]) return;
       var btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'aq-opt aq-worked-example-option' + (key === correctKey ? ' correct' : '');
+      btn.className = 'aq-opt ' + (key === correctKey ? 'correct' : 'is-other');
       btn.disabled = true;
       btn.innerHTML =
         '<span class="aq-opt-key">' + key + '</span>' +
-        '<span class="aq-opt-text">' + escapeHtml(options[key]) + '</span>';
+        '<span class="aq-opt-text">' + escapeHtml(options[key]) + '</span>' +
+        '<span class="aq-opt-note">' + (key === correctKey ? 'Correct answer' : '') + '</span>';
       optionsWrap.appendChild(btn);
     });
 
@@ -1643,13 +1642,13 @@ if (textEl) {
   function openWorkedExampleScreen(primer) {
     renderWorkedExampleScreen(primer);
     showScreen('worked-example');
+    focusOn('#aq-worked-screen-question');
   }
 
   function renderQuestion(resp) {
     stopExplanationReadAloud();
     if (!resp || !resp.success || !resp.question) {
-      alert('Could not load question: ' + (resp && resp.error ? resp.error : 'Unknown error'));
-      showScreen('start');
+      showQuestionProblem((resp && resp.error) || 'Could not load the question.');
       return;
     }
     if (resp.max_questions) state.maxQuestionsCurrent = resp.max_questions;
@@ -1657,72 +1656,77 @@ if (textEl) {
     var q = resp.question;
     state.currentQuestion = q;
     state.answered = false;
+    state.feedbackShown = false;
+    state.chosenKey = null;
+    state.chosenAt = null;
+    state.pendingAnswerKey = null;
+    state.selectedConfidence = null;
     state.questionStart = Date.now();
     state.lastFeedbackContext = null;
     state.lastAnswerMeta = null;
     state.workedExamplePrimer = null;
     state.conceptBridgePending = false;
+    state.recoveryStartPending = false;
 
     updateHeader(q, resp.questions_seen || state.questionsSeenSoFar);
     renderRecoveryIntro(q);
-    resetConfidenceQuestionState();
+    $('#aq-question-text').textContent = q.question;
+    renderOptions('#aq-opt-', q.options, handleOptionClick);
+    renderLevelBeforeAnswer(q);
 
-    var qtEl = $('#aq-question-text');
-    if (qtEl) qtEl.textContent = q.question;
-    if (qtEl) {
-      qtEl.style.opacity = '0';
-      qtEl.textContent = q.question;
-      requestAnimationFrame(function () {
-        qtEl.style.transition = 'opacity .18s ease';
-        qtEl.style.opacity = '1';
-      });
-    }
-
-    ['A', 'B', 'C', 'D'].forEach(function (key) {
-      var btn = $('#aq-opt-' + key);
-      if (!btn) return;
-      var textEl = btn.querySelector('.aq-opt-text');
-      if (textEl) textEl.textContent = q.options[key] || '';
-      btn.className = 'aq-opt';
-      btn.disabled = false;
-      btn.onclick = function () { handleOptionClick(key); };
-    });
-
-    var fb = $('#aq-feedback');
-    if (fb) fb.classList.add('aq-hidden');
+    $('#aq-feedback').classList.add('aq-hidden');
+    showMessage('#aq-question-error', '');
     hideNextStepPanel();
-    hideRecoveryCard();
     hideTimeContextPrompt();
-    renderConfidenceUi();
+    renderAsk();
 
     showScreen('question');
+    focusOn('#aq-question-text');
   }
 
-  function handleOptionClick(selectedKey) {
+  // Keeps the learner where they are when a next question cannot be loaded.
+  function showQuestionProblem(message) {
+    if (state.feedbackShown) {
+      showScreen('question');
+      showMessage('#aq-question-error', message + ' Your progress is saved. Please try again.');
+      return;
+    }
+    alert(message);
+    showScreen('start');
+  }
+
+  function handleOptionClick(key) {
     if (state.answered) return;
+    state.chosenKey = key;
+    state.chosenAt = Date.now();
+    markChosen('#aq-opt-', key);
+    showMessage('#aq-question-error', '');
+    if (settings.answer_mode === 'instant') sendChosenAnswer();
+    else renderAsk();
+  }
+
+  function sendChosenAnswer() {
+    if (state.answered || !state.chosenKey) return;
     state.answered = true;
-    state.confidenceDismissMenuOpen = false;
-    renderConfidenceUi();
+    lockOptions('#aq-opt-', true);
 
-    $('#aq-opt-' + selectedKey).classList.add('selected');
-    ['A', 'B', 'C', 'D'].forEach(function (k) {
-      var b = $('#aq-opt-' + k);
-      if (b) b.disabled = true;
-    });
-
-    var timeSpentMs = Date.now() - (state.questionStart || Date.now());
+    // Thinking time ends when the answer is chosen, whichever way it is sent.
+    var timeSpentMs = state.chosenAt - (state.questionStart || state.chosenAt);
     if (timeSpentMs > LONG_TIME_CONTEXT_THRESHOLD_MS) {
-      state.pendingAnswerKey = selectedKey;
+      state.pendingAnswerKey = state.chosenKey;
       state.pendingTimeSpentMs = timeSpentMs;
+      renderAsk();
       showTimeContextPrompt();
       return;
     }
 
-    submitAnswer(selectedKey, timeSpentMs, null);
+    submitAnswer(state.chosenKey, timeSpentMs, null);
   }
 
   function submitAnswer(selectedKey, timeSpentMs, timeContext) {
     hideTimeContextPrompt();
+    showMessage('#aq-question-error', '');
+    renderAsk();
     state.lastAnswerMeta = {
       selectedKey: selectedKey || null,
       timeSpentMs: typeof timeSpentMs === 'number' ? timeSpentMs : null,
@@ -1756,12 +1760,14 @@ if (textEl) {
   // same choice can be sent again. The backend counts it once either way.
   function allowAnswerRetry(selectedKey, reason) {
     state.answered = false;
-    var btn = $('#aq-opt-' + selectedKey);
-    if (btn) {
-      btn.disabled = false;
-      btn.classList.remove('selected');
+    lockOptions('#aq-opt-', false);
+    // With the check button on, the choice stays and one more press sends it again.
+    if (settings.answer_mode === 'instant') {
+      state.chosenKey = null;
+      markChosen('#aq-opt-', null);
     }
-    alert((reason || 'Something went wrong.') + ' Select your answer again to retry.');
+    renderAsk();
+    showMessage('#aq-question-error', (reason || 'Something went wrong.') + ' Your answer was not sent. Please try again.');
   }
 
   function showTimeContextPrompt() {
@@ -1796,52 +1802,16 @@ if (textEl) {
     });
   }
 
-  var NEXT_STEP_TONE_CLASSES = [
-    'aq-next-step-support',
-    'aq-next-step-correction',
-    'aq-next-step-reinforcement',
-    'aq-next-step-momentum',
-    'aq-next-step-reflection'
-  ];
-
-  function removeNextStepToneClasses(panel) {
-    NEXT_STEP_TONE_CLASSES.forEach(function (className) {
-      panel.classList.remove(className);
-    });
-  }
-
   function hideNextStepPanel() {
-    var panel = $('#aq-next-step-panel');
-    var primaryWrap = $('#aq-next-step-primary');
-    var secondaryWrap = $('#aq-next-step-secondary');
-    var masteryRow = element.querySelector('.aq-mastery-row');
-    if (!panel || !primaryWrap || !secondaryWrap) return;
-    primaryWrap.innerHTML = '';
-    secondaryWrap.innerHTML = '';
-    panel.removeAttribute('data-tone');
-    removeNextStepToneClasses(panel);
-    panel.classList.remove('aq-next-step-animate-in');
-    panel.classList.add('aq-hidden');
-    if (masteryRow) masteryRow.classList.remove('aq-mastery-row-reinforcement');
+    $('#aq-next-step-panel').classList.add('aq-hidden');
+    $('#aq-next-step-primary').innerHTML = '';
+    $('#aq-next-step-secondary').innerHTML = '';
   }
 
-  function triggerNextStepMicroInteractions(panel, primaryButton) {
-    panel.classList.remove('aq-next-step-animate-in');
-    if (primaryButton) primaryButton.classList.remove('aq-next-step-primary-emphasis');
-
-    // Restart one-shot CSS animations for panel updates without adding timers.
-    void panel.offsetWidth;
-
-    panel.classList.add('aq-next-step-animate-in');
-    if (primaryButton) primaryButton.classList.add('aq-next-step-primary-emphasis');
-  }
-
-  function createNextStepActionButton(action, variant) {
+  function createNextStepActionButton(action, className) {
     var btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = variant === 'primary'
-      ? 'aq-btn-next-step-primary'
-      : 'aq-btn-next-step-secondary';
+    btn.className = className;
     btn.textContent = action.label;
     btn.setAttribute('data-default-label', action.label);
     btn.setAttribute('data-aq-action', action.id);
@@ -1994,7 +1964,7 @@ if (textEl) {
     } else {
       actions.advance = {
         id: 'advance',
-        label: context.recoveryStepResult ? 'Continue quiz' : 'Next question',
+        label: 'Next question',
         handler: function () { loadNextQuestion(); }
       };
     }
@@ -2002,7 +1972,7 @@ if (textEl) {
     if (context.hasExplain) {
       actions.explain_simpler = {
         id: 'explain_simpler',
-        label: 'Explain with an analogy',
+        label: 'Use an analogy',
         handler: function (btn) { handleExplainSimpler(btn); }
       };
     }
@@ -2010,7 +1980,7 @@ if (textEl) {
     if (context.hasStepByStep) {
       actions.step_by_step_explanation = {
         id: 'step_by_step_explanation',
-        label: context.sessionComplete ? 'Step-by-step reasoning' : 'Work through step by step',
+        label: 'Step by step',
         handler: function (btn) { handleStepByStepExplanation(btn); }
       };
     }
@@ -2018,7 +1988,7 @@ if (textEl) {
     if (context.hasConceptBridge) {
       actions.concept_bridge = {
         id: 'concept_bridge',
-        label: 'Connect the concepts',
+        label: 'Link to an earlier topic',
         handler: function (btn) { handleConceptBridge(btn); }
       };
     }
@@ -2026,7 +1996,7 @@ if (textEl) {
     if (!context.sessionComplete && context.hasSimilar) {
       actions.one_more_like_this = {
         id: 'one_more_like_this',
-        label: 'One more question like this',
+        label: 'Similar question',
         handler: function () { handleSimilarQuestion(); }
       };
     }
@@ -2034,12 +2004,12 @@ if (textEl) {
     if (!context.sessionComplete && context.recoveryStepAvailable) {
       actions.start_recovery = {
         id: 'start_recovery',
-        label: 'Try guided step',
+        label: 'Try a guided step',
         handler: function () { handleStartRecoveryStep(); }
       };
       actions.continue_normally = {
         id: 'continue_normally',
-        label: 'Continue normally',
+        label: 'Next question',
         handler: function () { handleDeclineRecoveryStep(); }
       };
     }
@@ -2058,64 +2028,6 @@ if (textEl) {
     return 'strong_momentum';
   }
 
-  function getNextStepVisualTone(stateKey, primaryAction, context) {
-    context = context || {};
-    var primaryActionId = primaryAction && primaryAction.id;
-
-    if (stateKey === 'session_wrap' || primaryActionId === 'see_results') return 'reflection';
-    if (context.explanationAlreadyUsed && primaryActionId === 'one_more_like_this') return 'reinforcement';
-    if (
-      stateKey === 'repeated_weakness' ||
-      stateKey === 'thoughtful_struggle' ||
-      primaryActionId === 'start_recovery' ||
-      primaryActionId === 'concept_bridge' ||
-      context.recoveryStepAvailable
-    ) {
-      return 'support';
-    }
-    if (
-      stateKey === 'confident_mistake' ||
-      (!context.isCorrect && primaryActionId === 'explain_simpler') ||
-      context.errorType === 'concept_confusion'
-    ) {
-      return 'correction';
-    }
-    if (
-      stateKey === 'uncertain_success' ||
-      (context.isCorrect && context.isLowConfidence) ||
-      primaryActionId === 'one_more_like_this'
-    ) {
-      return 'reinforcement';
-    }
-
-    return 'momentum';
-  }
-
-  function stableCopyHash(value) {
-    var hash = 0;
-    var text = String(value || '');
-    for (var i = 0; i < text.length; i++) {
-      hash = ((hash << 5) - hash) + text.charCodeAt(i);
-      hash |= 0;
-    }
-    return Math.abs(hash);
-  }
-
-  function pickCopyVariant(key, variants, context) {
-    if (!variants || !variants.length) return '';
-    context = context || {};
-    var seed = [
-      key,
-      context.topic || '',
-      context.questionTextLength || 0,
-      context.questionsSeenSoFar || 0,
-      context.difficulty || '',
-      context.selectedAnswer || '',
-      context.isRecoveryQuestion ? 'recovery' : 'standard'
-    ].join('|');
-    return variants[stableCopyHash(seed) % variants.length];
-  }
-
   function getExplanationTextFromEl() {
     var expEl = $('#aq-explanation');
     if (!expEl) return '';
@@ -2125,184 +2037,6 @@ if (textEl) {
   function normalizeExplanationText(text) {
     var value = String(text || '').trim();
     return value || 'Review the correct answer and compare it with the option you selected.';
-  }
-
-  function buildStructuredExplanationViewModel(data, selectedKey, context, options) {
-    options = options || {};
-    context = context || {};
-
-    var body = normalizeExplanationText(
-      options.textOverride != null ? options.textOverride : (data && data.explanation)
-    );
-
-    var isCorrect = !!(data && data.is_correct);
-    var mode = 'correct_momentum';
-    var label = 'Explanation';
-    var title = 'Why this works';
-    var takeaway = '';
-    var toneClass = 'aq-explanation-correct';
-    var timeContext = String(
-      context.timeContext ||
-      context.answerMetaTimeContext ||
-      (data && data.time_context) ||
-      ''
-    ).trim().toLowerCase();
-    var thoughtfulExplanationSignal = timeContext === 'thinking' ||
-      !!context.thoughtfulStruggleSignal ||
-      !!context.isThoughtfulStruggle ||
-      context.errorType === 'thoughtful_struggle';
-
-    if (options.modeOverride === 'simple' || context.simplerExplanationUsed) {
-      mode = 'explanation_already_used';
-      label = 'Clearer explanation';
-      title = pickCopyVariant('structured_simple_title', [
-        'A simpler way to see it',
-        'Reframed explanation',
-        'Clearer version'
-      ], context);
-      takeaway = pickCopyVariant('structured_simple_takeaway', [
-        'Key idea: the analogy highlights the core difference explained above.',
-        'Concept anchor: the simpler version keeps the same concept but lowers the wording complexity.',
-        'Remember: the analogy is only a shortcut for the concept, not a new rule.'
-      ], context);
-      toneClass = 'aq-explanation-simple';
-    } else if ((data && data.recovery_step_result) || context.isRecoveryQuestion) {
-      mode = 'recovery_result';
-      label = 'Recovery explanation';
-      title = pickCopyVariant('structured_recovery_title', [
-        'What this recovery step rebuilt',
-        'Recovery check',
-        'Back to the main idea'
-      ], context);
-      takeaway = isCorrect
-        ? 'Key idea: this recovery step rebuilt the link between the concept and the question cue.'
-        : 'Key idea: this concept is still unstable, especially around the distinction explained above.';
-      toneClass = 'aq-explanation-recovery';
-    } else if (!isCorrect && context.errorType === 'careless_reading') {
-      mode = 'distracted_or_fast_wrong';
-      label = 'Careful review';
-      title = pickCopyVariant('structured_careful_title', [
-        'Check the detail',
-        'Review the question cue',
-        'Slow down the key distinction'
-      ], context);
-      takeaway = pickCopyVariant('structured_careful_takeaway', [
-        'Key idea: the deciding detail is the question cue that separates the options.',
-        'Concept anchor: a small wording detail can change which option fits best.'
-      ], context);
-      toneClass = 'aq-explanation-careful';
-    } else if (!isCorrect && thoughtfulExplanationSignal) {
-      mode = 'thoughtful_struggle';
-      label = 'Reasoning support';
-      title = pickCopyVariant('structured_thoughtful_title', [
-        'Reframe the reasoning',
-        'Work through the idea',
-        'Clarify the difficult step'
-      ], context);
-      takeaway = pickCopyVariant('structured_thoughtful_takeaway', [
-        'Key idea: the difficult step is the point where the explanation changes which option fits.',
-        'Concept anchor: the explanation identifies the reasoning step that changes the answer.'
-      ], context);
-      toneClass = 'aq-explanation-clarify';
-    } else if (!isCorrect && context.isMediumOrHighConfidence) {
-      mode = 'wrong_confident';
-      label = 'Concept correction';
-      title = pickCopyVariant('structured_wrong_confident_title', [
-        'Clarify the misconception',
-        'Correct the key idea',
-        'What to fix'
-      ], context);
-      takeaway = pickCopyVariant('structured_wrong_confident_takeaway', [
-        'Key idea: the useful correction is the concept distinction, not just the option label.',
-        'Concept anchor: identify what makes the correct option fit the scenario better than the selected one.',
-        'Key idea: the important distinction is between the selected concept and the condition described in the question.'
-      ], context);
-      toneClass = 'aq-explanation-correction';
-    } else if (!isCorrect && context.isLowConfidence) {
-      mode = 'wrong_low_confidence';
-      label = 'Clarification';
-      title = pickCopyVariant('structured_wrong_low_title', [
-        'Clarify the idea',
-        'Make the concept more stable',
-        'Rebuild the foundation'
-      ], context);
-      takeaway = pickCopyVariant('structured_wrong_low_takeaway', [
-        'Key idea: uncertainty here points to the concept distinction that the explanation clarifies.',
-        'Concept anchor: the correct option fits because of the scenario detail explained above.'
-      ], context);
-      toneClass = 'aq-explanation-clarify';
-    } else if (!isCorrect) {
-      mode = 'wrong_no_confidence';
-      label = 'Explanation';
-      title = pickCopyVariant('structured_wrong_neutral_title', [
-        'Clarify the idea',
-        'Review the key point',
-        'What this answer shows'
-      ], context);
-      takeaway = pickCopyVariant('structured_wrong_neutral_takeaway', [
-        'Key idea: the correct option fits the specific cue in the question scenario.',
-        'Concept anchor: the deciding cue is the part of the scenario explained above.'
-      ], context);
-      toneClass = 'aq-explanation-correction';
-    } else if (isCorrect && context.isLowConfidence) {
-      mode = 'correct_low_confidence';
-      label = 'Confidence builder';
-      title = pickCopyVariant('structured_correct_low_title', [
-        'You were right — now make it feel solid',
-        'Correct, even if it felt uncertain',
-        'Build confidence in this idea'
-      ], context);
-      takeaway = pickCopyVariant('structured_correct_low_takeaway', [
-        'Key idea: your reasoning matched the concept, even if it did not feel certain yet.',
-        'Key idea: the selected answer fits the concept even if your confidence was low.'
-      ], context);
-      toneClass = 'aq-explanation-confidence';
-    } else {
-      mode = 'correct_momentum';
-      label = 'Explanation';
-      title = pickCopyVariant('structured_correct_title', [
-        'Why this works',
-        'Correct reasoning',
-        'The key idea'
-      ], context);
-      takeaway = '';
-      toneClass = 'aq-explanation-correct';
-    }
-
-    return {
-      mode: mode,
-      label: label,
-      title: title,
-      body: body,
-      takeaway: takeaway,
-      toneClass: toneClass
-    };
-  }
-
-  function renderStructuredExplanation(viewModel) {
-    var expEl = $('#aq-explanation');
-    if (!expEl || !viewModel) return;
-
-    stopExplanationReadAloud();
-    expEl.classList.remove('aq-explanation-loading');
-    expEl.setAttribute('data-explanation-body', viewModel.body || '');
-    expEl.setAttribute('data-explanation-mode', viewModel.mode || 'standard');
-    expEl.setAttribute('data-explanation-takeaway', viewModel.takeaway || '');
-    expEl.removeAttribute('data-explanation-intro');
-
-    expEl.innerHTML =
-      '<div class="aq-explanation-card ' + escapeHtml(viewModel.toneClass || 'aq-explanation-correct') + '">' +
-      '<div class="aq-explanation-card-header">' +
-      '<span class="aq-explanation-label">' + escapeHtml(viewModel.label || 'Explanation') + '</span>' +
-      getReadAloudButtonMarkup() +
-      '</div>' +
-      '<h4 class="aq-explanation-title">' + escapeHtml(viewModel.title || 'Explanation') + '</h4>' +
-      '<p class="aq-explanation-body">' + escapeHtml(viewModel.body || '') + '</p>' +
-      (viewModel.takeaway
-        ? '<p class="aq-explanation-takeaway">' + escapeHtml(viewModel.takeaway) + '</p>'
-        : '') +
-      '</div>';
-    updateReadAloudButtonState();
   }
 
   function normalizeStepByStepExplanation(data) {
@@ -2429,50 +2163,40 @@ if (textEl) {
     };
   }
 
-  function renderStepByStepExplanation(stepData) {
+  function explanationStepsHtml(steps) {
+    return '<ol class="aq-explanation-step-list">' + steps.map(function (step) {
+      return '<li class="aq-explanation-step">' +
+        '<strong class="aq-explanation-step-title">' + escapeHtml(step.title) + '</strong> ' +
+        '<span class="aq-explanation-step-text">' + escapeHtml(step.text) + '</span>' +
+        '</li>';
+    }).join('') + '</ol>';
+  }
+
+  // Shows an explanation and keeps its plain text for "Read aloud".
+  function renderExplanation(mode, title, body, extraHtml, spokenText) {
     var expEl = $('#aq-explanation');
     if (!expEl) return;
-
-    var normalized = normalizeStepByStepExplanation(stepData);
-    var body = normalized.steps.map(function (step) {
-      return step.title + ': ' + step.text;
-    }).join(' ');
     stopExplanationReadAloud();
     expEl.classList.remove('aq-explanation-loading');
-    expEl.setAttribute('data-explanation-body', body || normalized.intro || '');
-    expEl.setAttribute('data-explanation-mode', 'step_by_step_explanation');
-    expEl.setAttribute('data-explanation-intro', normalized.intro || '');
-    expEl.setAttribute('data-explanation-takeaway', normalized.takeaway || '');
-
-    var stepsHtml = normalized.steps.map(function (step) {
-      return '<li class="aq-explanation-step">' +
-        '<span class="aq-explanation-step-title">' + escapeHtml(step.title) + '</span>' +
-        '<p class="aq-explanation-step-text">' + escapeHtml(step.text) + '</p>' +
-        '</li>';
-    }).join('');
-
+    expEl.setAttribute('data-explanation-body', spokenText || body || '');
+    expEl.setAttribute('data-explanation-mode', mode);
     expEl.innerHTML =
-      '<div class="aq-explanation-card aq-explanation-step-by-step">' +
-      '<div class="aq-explanation-card-header">' +
-      '<span class="aq-explanation-label">Step-by-step explanation</span>' +
-      getReadAloudButtonMarkup() +
-      '</div>' +
-      '<h4 class="aq-explanation-title">' + escapeHtml(pickCopyVariant('step_by_step_explanation_title', [
-        'Work through the reasoning',
-        'Step-by-step reasoning',
-        'How to get to the answer'
-      ], buildNextStepContext(
-        (state.lastFeedbackContext && state.lastFeedbackContext.data) || {},
-        state.lastFeedbackContext && state.lastFeedbackContext.selectedKey,
-        false
-      ))) + '</h4>' +
-      (normalized.intro ? '<p class="aq-explanation-body">' + escapeHtml(normalized.intro) + '</p>' : '') +
-      '<ol class="aq-explanation-step-list">' + stepsHtml + '</ol>' +
-      (normalized.takeaway
-        ? '<p class="aq-explanation-takeaway">' + escapeHtml(normalized.takeaway) + '</p>'
-        : '') +
-      '</div>';
+      (title ? '<h4 class="aq-explanation-title">' + escapeHtml(title) + '</h4>' : '') +
+      (body ? '<p class="aq-explanation-body">' + escapeHtml(body) + '</p>' : '') +
+      (extraHtml || '');
     updateReadAloudButtonState();
+  }
+
+  function spokenSteps(steps) {
+    return steps.map(function (step) { return step.title + ': ' + step.text; }).join(' ');
+  }
+
+  function renderStepByStepExplanation(stepData) {
+    var data = normalizeStepByStepExplanation(stepData);
+    renderExplanation('step_by_step_explanation', 'Step by step', data.intro,
+      explanationStepsHtml(data.steps) +
+      (data.takeaway ? '<p class="aq-explanation-body">' + escapeHtml(data.takeaway) + '</p>' : ''),
+      [data.intro, spokenSteps(data.steps), data.takeaway].filter(Boolean).join(' '));
   }
 
   function normalizeConceptBridgeData(data) {
@@ -2522,256 +2246,12 @@ if (textEl) {
   }
 
   function renderConceptBridge(bridgeData) {
-    var expEl = $('#aq-explanation');
-    if (!expEl) return;
-
     var bridge = normalizeConceptBridgeData(bridgeData);
-    var flowText = [bridge.fromTopic, bridge.toTopic].filter(Boolean).join(' to ');
-    var bodyParts = [];
-    bodyParts.push(bridge.intro);
-    if (flowText) bodyParts.push('From ' + flowText + '.');
-    bridge.steps.forEach(function (step) {
-      bodyParts.push(step.title + ': ' + step.text);
-    });
-
-    stopExplanationReadAloud();
-    expEl.classList.remove('aq-explanation-loading');
-    expEl.setAttribute('data-explanation-body', bodyParts.join(' '));
-    expEl.setAttribute('data-explanation-mode', 'concept_bridge');
-    expEl.setAttribute('data-explanation-takeaway', bridge.takeaway || '');
-    expEl.removeAttribute('data-explanation-intro');
-
-    var stepsHtml = bridge.steps.map(function (step) {
-      return '<li class="aq-concept-bridge-step">' +
-        '<span class="aq-explanation-step-title">' + escapeHtml(step.title) + '</span>' +
-        '<p class="aq-explanation-step-text">' + escapeHtml(step.text) + '</p>' +
-        '</li>';
-    }).join('');
-
-    expEl.innerHTML =
-      '<div class="aq-explanation-card aq-concept-bridge">' +
-      '<div class="aq-explanation-card-header">' +
-      '<span class="aq-explanation-label">Concept bridge</span>' +
-      getReadAloudButtonMarkup() +
-      '</div>' +
-      '<h4 class="aq-explanation-title">' + escapeHtml(pickCopyVariant('concept_bridge_render_title', [
-        'Reconnect earlier idea',
-        'Bridge this concept',
-        'From earlier concept to current question'
-      ], { topic: bridge.toTopic || '' })) + '</h4>' +
-      (bridge.contentTitle
-        ? '<p class="aq-concept-bridge-source">' + escapeHtml(bridge.contentTitle) + '</p>'
-        : '') +
-      '<div class="aq-concept-bridge-flow">' +
-      '<span class="aq-concept-bridge-topic">' + escapeHtml(bridge.fromTopic || 'Earlier idea') + '</span>' +
-      '<span class="aq-concept-bridge-arrow" aria-hidden="true">→</span>' +
-      '<span class="aq-concept-bridge-topic">' + escapeHtml(bridge.toTopic || 'Current topic') + '</span>' +
-      '</div>' +
-      '<p class="aq-explanation-body">' + escapeHtml(bridge.intro) + '</p>' +
-      '<ol class="aq-concept-bridge-steps">' + stepsHtml + '</ol>' +
-      '<p class="aq-explanation-takeaway"><strong>Concept anchor:</strong> ' + escapeHtml(bridge.takeaway) + '</p>' +
-      '</div>';
-    updateReadAloudButtonState();
-  }
-
-  function renderStructuredExplanationForFeedback(data, selectedKey, recoveryOfferVisible, options) {
-    options = options || {};
-    var context = buildNextStepContext(data, selectedKey, !!recoveryOfferVisible);
-    if (options.forceExplanationAlreadyUsed) {
-      context.explanationAlreadyUsed = true;
-    }
-    var viewModel = buildStructuredExplanationViewModel(data, selectedKey, context, options);
-    renderStructuredExplanation(viewModel);
-  }
-
-  function buildNextStepRationale(stateKey, primaryActionId, context) {
-    if (stateKey === 'session_wrap') {
-      return pickCopyVariant('session_wrap_rationale', [
-        'You’ve finished the session. You can review this final explanation first, or go straight to results.',
-        'The session is complete, so you can inspect this final answer or open your results.',
-        'You can review this last explanation once more, or go straight to the session results.'
-      ], context);
-    }
-
-    if (primaryActionId === 'concept_bridge') {
-      return pickCopyVariant('concept_bridge_rationale', [
-        'This mistake may connect to an earlier idea from the same selected lecture. A short bridge can help before another attempt.',
-        'A short bridge can reconnect the earlier concept before you try the next step.',
-        'This topic may be easier once the earlier idea is connected to the question cue.'
-      ], context);
-    }
-
-    if (primaryActionId === 'explain_simpler') {
-      return pickCopyVariant('simpler_primary_rationale', [
-        'Your answer suggests a lower-complexity explanation may help before continuing.',
-        'A simpler explanation can make the key idea easier to hold before you move on.',
-        'This is a recommended explanation format; you can use it first or continue when you are ready.'
-      ], context);
-    }
-
-    if (primaryActionId === 'step_by_step_explanation') {
-      if (!context.isCorrect && context.thoughtfulStruggleSignal) {
-        return pickCopyVariant('step_thinking_rationale', [
-          'You spent time reasoning through this, so a step-by-step walkthrough can show where the answer changes.',
-          'Because you stayed with the problem, walking through the reasoning can make the deciding step clearer.'
-        ], context);
-      }
-      if (!context.isCorrect && context.isMediumOrHighConfidence) {
-        return pickCopyVariant('step_confident_wrong_rationale', [
-          'You seemed fairly sure, so breaking down the reasoning can clarify the concept distinction.',
-          'A reasoning walkthrough can show why the correct option fits better than the tempting one.'
-        ], context);
-      }
-      if (context.isCorrect && context.isLowConfidence) {
-        return pickCopyVariant('step_low_confidence_correct_rationale', [
-          'You got it right while unsure; a step-by-step view can make the reasoning more stable.',
-          'The answer was correct, and walking through the path can help it feel more reliable.'
-        ], context);
-      }
-      return pickCopyVariant('step_general_rationale', [
-        'A step-by-step walkthrough can connect the question cue to the correct answer.',
-        'Breaking down the reasoning can make the answer path easier to reuse.'
-      ], context);
-    }
-
-    if (context.explanationAlreadyUsed) {
-      if (primaryActionId === 'one_more_like_this') {
-        return pickCopyVariant('explanation_used_reinforce_rationale', [
-          'The explanation has clarified the idea, so one quick follow-up question should help it stick.',
-          'With the concept reframed, a quick follow-up can help confirm it.',
-          'Now that the idea is clearer, one more related question can help make it steadier.'
-        ], context);
-      }
-      if (primaryActionId === 'start_recovery') {
-        return pickCopyVariant('explanation_used_support_rationale', [
-          'Now that you’ve seen a clearer explanation, a guided example is still the best next step here.',
-          'The explanation helped reframe the idea, and a guided step can make the next attempt clearer.'
-        ], context);
-      }
-      return pickCopyVariant('explanation_used_continue_rationale', [
-        'Now that you’ve seen a clearer explanation, the best next step is to continue.',
-        'The explanation has clarified the idea, so you can move on or reinforce it once more.',
-        'With the concept reframed, continuing is a reasonable next step.'
-      ], context);
-    }
-
-    if (stateKey === 'repeated_weakness') {
-      if (context.thoughtfulStruggleSignal) {
-        return pickCopyVariant('repeated_weakness_thoughtful_rationale', [
-          'You spent time thinking this through and this concept is still causing difficulty, so a worked example is the best next step before continuing.',
-          'Because you were actively reasoning through it and still hit difficulty, a guided example should help reframe the idea.',
-          'A worked example can help reset this idea after a careful attempt.'
-        ], context);
-      }
-      if (context.isLowConfidence) {
-        return pickCopyVariant('repeated_weakness_low_confidence_rationale', [
-          'You were not fully sure and this concept is still causing difficulty, so guided support is the best next move before you continue.',
-          'Because this did not feel certain yet, a guided step can help make the next attempt clearer.',
-          'This looks like uncertainty around a concept that is still causing trouble, so guided support should help first.'
-        ], context);
-      }
-      return context.errorType === 'careless_reading'
-        ? pickCopyVariant('repeated_weakness_careless_rationale', [
-          'This may have been a rushed or distracted moment, but guided support is still the best next move because the concept is causing difficulty.',
-          'Even if this was a rushed moment, a guided step can help steady the concept before continuing.'
-        ], context)
-        : pickCopyVariant('repeated_weakness_rationale', [
-          'This concept is still causing difficulty, so guided support is the best next move before you continue.',
-          'A worked example can help reset this idea before the quiz moves on.',
-          'Because this point is still causing trouble, a guided step should make the next attempt clearer.'
-        ], context);
-    }
-
-    if (stateKey === 'thoughtful_struggle') {
-      if (context.errorType === 'careless_reading') {
-        return primaryActionId === 'one_more_like_this'
-          ? pickCopyVariant('thoughtful_careless_reinforce_rationale', [
-            'This may be more about a rushed or distracted moment, so one quick follow-up question should help.',
-            'A quick related question can help check the idea after a possibly rushed attempt.'
-          ], context)
-          : primaryActionId === 'advance'
-            ? pickCopyVariant('thoughtful_careless_advance_rationale', [
-              'This may be more about a rushed or distracted moment, so a careful second look is the cleanest next step.',
-              'This may have been a reading slip, so continuing carefully is the cleanest next step.'
-            ], context)
-            : pickCopyVariant('thoughtful_careless_explain_rationale', [
-              'This may be more about a distracted or rushed moment, so a quick clarification should help before you continue.',
-              'A brief clarification can help separate the concept from a possible rushed read.'
-            ], context);
-      }
-      if (!context.isCorrect && context.isLowConfidence) {
-        return pickCopyVariant('low_confidence_wrong_rationale', [
-          'You were not fully sure, so a clearer explanation can help stabilize the concept before moving on.',
-          'Because this did not feel certain yet, a quick clarification should help before you continue.',
-          'This looks like uncertainty around the concept, so clarifying it first is the best next step.'
-        ], context);
-      }
-      if (primaryActionId === 'start_recovery') {
-        return pickCopyVariant('thoughtful_support_rationale', [
-          'Because you were actively reasoning through it and still hit difficulty, a guided example should help reframe the idea more clearly.',
-          'You spent time with this, so a guided step can make the next attempt clearer.',
-          'A guided example should help connect the reasoning path more cleanly before you move on.'
-        ], context);
-      }
-      return pickCopyVariant('thoughtful_struggle_rationale', [
-        'You spent time thinking through this, so a clearer explanation should help before you continue.',
-        'Because you stayed with the problem, a quick clarification should make the idea easier to carry forward.',
-        'A clearer explanation can help turn that effort into a more stable concept.'
-      ], context);
-    }
-
-    if (stateKey === 'confident_mistake') {
-      if (context.errorType === 'careless_reading') {
-        return primaryActionId === 'one_more_like_this'
-          ? pickCopyVariant('confident_careless_reinforce_rationale', [
-            'This may be more about a rushed or distracted moment, so a quick retry should help before you continue.',
-            'A quick retry can confirm whether this was a reading slip before you move on.'
-          ], context)
-          : pickCopyVariant('confident_careless_explain_rationale', [
-            'A lighter clarification is likely more useful here than a full guided recovery step.',
-            'A brief clarification should be enough to separate the idea from a possible rushed read.'
-          ], context);
-      }
-      if (context.isLowConfidence) {
-        return pickCopyVariant('low_confidence_wrong_rationale', [
-          'You were not fully sure, so a clearer explanation can help stabilize the concept before moving on.',
-          'Because this did not feel certain yet, a quick clarification should help before you continue.',
-          'This looks like uncertainty around the concept, so clarifying it first is the best next step.'
-        ], context);
-      }
-      if (context.isMediumOrHighConfidence) {
-        return pickCopyVariant('confident_mistake_rationale', [
-          'You seemed fairly sure, so the best next step is to clarify the idea before moving on.',
-          'Because you answered with confidence, a clearer explanation can help correct the concept before continuing.',
-          'This looks like a confident misconception, so clarifying the idea first is the best next step.'
-        ], context);
-      }
-      return pickCopyVariant('neutral_wrong_rationale', [
-        'Your answer suggests the concept itself needs clearer explanation before you continue.',
-        'A quick clarification should help before you move to the next question.',
-        'Clarifying the idea first is the cleanest next step.'
-      ], context);
-    }
-
-    if (stateKey === 'uncertain_success') {
-      return primaryActionId === 'one_more_like_this'
-        ? pickCopyVariant('uncertain_success_reinforce_rationale', [
-          'You got this right, but one quick reinforcement step can help make the concept feel more solid.',
-          'The answer was correct; one more quick check can help turn it into confidence.',
-          'A short follow-up can help make this correct answer feel more secure.'
-        ], context)
-        : pickCopyVariant('uncertain_success_continue_rationale', [
-          'The answer was correct, and one more quick check should help it stick.',
-          'This was correct, so continuing steadily is a good next step.',
-          'You got it right; keep moving while the idea is fresh.'
-        ], context);
-    }
-
-    return pickCopyVariant('strong_momentum_rationale', [
-      'You’re ready to continue, so the best next step is the next question.',
-      'This looks stable enough to keep your momentum going.',
-      'You handled this well, so continuing is the right move.'
-    ], context);
+    renderExplanation('concept_bridge', 'From ' + (bridge.fromTopic || 'an earlier topic') + ' to ' + (bridge.toTopic || 'this one'),
+      bridge.intro,
+      explanationStepsHtml(bridge.steps) +
+      (bridge.takeaway ? '<p class="aq-explanation-body">' + escapeHtml(bridge.takeaway) + '</p>' : ''),
+      [bridge.intro, spokenSteps(bridge.steps), bridge.takeaway].filter(Boolean).join(' '));
   }
 
   function firstAvailableAction(actions, preferredIds) {
@@ -2779,240 +2259,6 @@ if (textEl) {
       if (actions[preferredIds[i]]) return actions[preferredIds[i]];
     }
     return null;
-  }
-
-  function getNextStepCopy(stateKey, primaryActionId, context) {
-    if (stateKey === 'session_wrap') {
-      return {
-        tone: 'reflection',
-        badge: 'Reflect and review',
-        title: pickCopyVariant('session_wrap_title', [
-          'See your session results',
-          'Review your session',
-          'Open your results'
-        ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    if (primaryActionId === 'concept_bridge') {
-      return {
-        tone: 'reflective',
-        badge: 'Recommended support path',
-        title: pickCopyVariant('concept_bridge_title', [
-          'Build a concept bridge',
-          'Reconnect this to an earlier idea',
-          'Bridge the concept'
-        ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    if (primaryActionId === 'explain_simpler') {
-      return {
-        tone: 'reflective',
-        badge: 'Recommended explanation format',
-        title: pickCopyVariant('simpler_primary_title', [
-          'Simplify the idea first',
-          'Try a simpler explanation',
-          'Lower the complexity first'
-        ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    if (primaryActionId === 'step_by_step_explanation') {
-      return {
-        tone: 'reflective',
-        badge: 'Recommended explanation format',
-        title: pickCopyVariant('step_primary_title', [
-          'Work through the reasoning',
-          'Review the reasoning path',
-          'Step through the answer'
-        ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    if (stateKey === 'repeated_weakness') {
-      return {
-        tone: 'precision',
-        badge: 'Targeted support',
-        title: pickCopyVariant('repeated_weakness_title', [
-          'Try a guided step',
-          'Reset with support',
-          'Work through an example'
-        ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    if (stateKey === 'thoughtful_struggle') {
-      if (context.explanationAlreadyUsed) {
-        return {
-          tone: 'reflective',
-          badge: 'Keep it moving',
-          title: primaryActionId === 'start_recovery'
-            ? pickCopyVariant('explanation_used_support_title', [
-              'Try a guided step',
-              'Use a guided example'
-            ], context)
-            : primaryActionId === 'step_by_step_explanation'
-              ? pickCopyVariant('thoughtful_step_title', [
-                'See the reasoning path',
-                'Work through step by step'
-              ], context)
-              : primaryActionId === 'one_more_like_this'
-                ? pickCopyVariant('explanation_used_reinforce_title', [
-                  'Reinforce it once more',
-                  'Confirm it once more'
-                ], context)
-                : pickCopyVariant('explanation_used_continue_title', [
-                  'Ready to move on',
-                  'Continue from here'
-                ], context),
-          text: buildNextStepRationale(stateKey, primaryActionId, context)
-        };
-      }
-
-      return {
-        tone: 'reflective',
-        badge: 'Reflect and reframe',
-        title: primaryActionId === 'start_recovery'
-          ? pickCopyVariant('thoughtful_support_title', [
-            'Reframe the concept first',
-            'Try a guided reset'
-          ], context)
-          : primaryActionId === 'step_by_step_explanation'
-            ? pickCopyVariant('thoughtful_step_title', [
-              'See the reasoning path',
-              'Work through step by step',
-              'Break down the answer'
-            ], context)
-            : primaryActionId === 'one_more_like_this'
-              ? pickCopyVariant('thoughtful_reinforce_title', [
-                'Stay with the concept once more',
-                'Check the idea once more'
-              ], context)
-              : primaryActionId === 'advance'
-                ? pickCopyVariant('thoughtful_advance_title', [
-                  'Keep moving carefully',
-                  'Continue with care'
-                ], context)
-                : pickCopyVariant(context.isLowConfidence ? 'low_confidence_wrong_title' : 'thoughtful_explain_title', [
-                  context.isLowConfidence ? 'Clarify the concept first' : 'See a clearer explanation',
-                  context.isLowConfidence ? 'Stabilize the idea first' : 'Reframe the idea first'
-                ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    if (stateKey === 'confident_mistake') {
-      if (context.explanationAlreadyUsed) {
-        return {
-          tone: 'precision',
-          badge: 'Next move',
-          title: primaryActionId === 'one_more_like_this'
-            ? pickCopyVariant('explanation_used_reinforce_title', [
-              'Reinforce it once more',
-              'Confirm it once more'
-            ], context)
-            : primaryActionId === 'step_by_step_explanation'
-              ? pickCopyVariant('confident_step_title', [
-                'See the reasoning path',
-                'Break down the answer'
-              ], context)
-              : primaryActionId === 'start_recovery'
-                ? pickCopyVariant('explanation_used_support_title', [
-                  'Try a guided step',
-                  'Use a guided example'
-                ], context)
-                : pickCopyVariant('explanation_used_continue_title', [
-                  'Continue with the next step',
-                  'Move on from here'
-                ], context),
-          text: buildNextStepRationale(stateKey, primaryActionId, context)
-        };
-      }
-
-      return {
-        tone: 'precision',
-        badge: 'Correct the idea',
-        title: primaryActionId === 'one_more_like_this'
-          ? pickCopyVariant('correction_reinforce_title', [
-            'Test the idea once more',
-            'Check the concept again'
-          ], context)
-          : primaryActionId === 'step_by_step_explanation'
-            ? pickCopyVariant('confident_step_title', [
-              'See the reasoning path',
-              'Break down the answer',
-              'Clarify the concept distinction'
-            ], context)
-            : primaryActionId === 'advance'
-              ? pickCopyVariant('correction_advance_title', [
-                'Keep going, then check the pattern',
-                'Continue and watch the pattern'
-              ], context)
-              : context.isMediumOrHighConfidence
-                ? pickCopyVariant('confident_mistake_title', [
-                  'Correct the idea first',
-                  'Clarify the misconception'
-                ], context)
-                : pickCopyVariant('neutral_wrong_title', [
-                  'Clarify the idea first',
-                  'Review the concept first'
-                ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    if (stateKey === 'uncertain_success') {
-      return {
-        tone: 'reassurance',
-        badge: 'Build confidence',
-        title: primaryActionId === 'one_more_like_this'
-          ? pickCopyVariant('uncertain_success_reinforce_title', [
-            'Reinforce it once',
-            'Make it stick',
-            'Confirm the concept'
-          ], context)
-          : primaryActionId === 'step_by_step_explanation'
-            ? pickCopyVariant('uncertain_success_step_title', [
-              'Review the reasoning path',
-              'Make the answer feel solid',
-              'Work through why it fits'
-            ], context)
-            : pickCopyVariant('uncertain_success_continue_title', [
-              'Keep it steady',
-              'Continue with confidence'
-            ], context),
-        text: buildNextStepRationale(stateKey, primaryActionId, context)
-      };
-    }
-
-    return {
-      tone: context.recoveryStepResult ? 'reflective' : 'momentum',
-      badge: context.recoveryStepResult ? 'Back to the quiz' : 'Keep going',
-      title: context.recoveryStepResult
-        ? pickCopyVariant('recovery_result_title', [
-          'Continue with the quiz',
-          'Return to the quiz'
-        ], context)
-        : context.explanationAlreadyUsed
-          ? pickCopyVariant('explanation_used_continue_title', [
-            'Ready to move on',
-            'Continue from here'
-          ], context)
-          : pickCopyVariant('strong_momentum_title', [
-            'Keep the momentum going',
-            'Move to the next question',
-            'Continue the run'
-          ], context),
-      text: context.recoveryStepResult
-        ? 'Use this guided step as a reset, then return to the main quiz and keep building from there.'
-        : buildNextStepRationale(stateKey, primaryActionId, context)
-    };
   }
 
   function chooseNextLearningAction(context, actions) {
@@ -3062,322 +2308,88 @@ if (textEl) {
     var secondaryIds = secondaryPriority.filter(function (id) {
       return id !== primary.id && id !== forwardActionId && !!actions[id];
     });
-    if (forwardActionId) {
-      secondaryIds = secondaryIds.slice(0, 2);
-      secondaryIds.push(forwardActionId);
-    } else {
-      secondaryIds = secondaryIds.slice(0, 3);
-    }
-    var secondary = secondaryIds.map(function (id) { return actions[id]; });
-    var copy = getNextStepCopy(stateKey, primary.id, context);
-    var visualTone = getNextStepVisualTone(stateKey, primary, context);
-
+    secondaryIds = secondaryIds.slice(0, 3);
     return {
-      stateKey: stateKey,
-      tone: visualTone,
-      badge: copy.badge,
-      title: copy.title,
-      text: copy.text,
       primary: primary,
-      secondary: secondary
+      forward: forwardActionId ? actions[forwardActionId] : null,
+      more: secondaryIds.map(function (id) { return actions[id]; })
     };
   }
 
-  function renderNextStepPanel(nextStep) {
-    var panel = $('#aq-next-step-panel');
-    var labelEl = $('#aq-next-step-label');
-    var titleEl = $('#aq-next-step-title');
-    var textEl = $('#aq-next-step-text');
-    var primaryWrap = $('#aq-next-step-primary');
-    var secondaryWrap = $('#aq-next-step-secondary');
-    var supportRow = $('#aq-support-row');
-    var masteryRow = element.querySelector('.aq-mastery-row');
-    if (!panel || !labelEl || !titleEl || !textEl || !primaryWrap || !secondaryWrap) return;
+  // Why the main button is what it is, in one sentence.
+  function nextStepReason(primaryId, data) {
+    if (data.recovery_step_result) return data.recovery_result_message || '';
+    if (data.session_complete) return 'That was the last question.';
+    var reasons = {
+      start_recovery: 'A guided step shows you a solved example, then gives you one to practise.',
+      step_by_step_explanation: 'Suggested first: see how to get to the answer.',
+      explain_simpler: 'Suggested first: an analogy can make this idea clearer.',
+      concept_bridge: 'Suggested first: link this to a topic you have already seen.',
+      one_more_like_this: 'Suggested: one more question like this, to make it stick.'
+    };
+    return reasons[primaryId] || data.narrative_bridge || '';
+  }
 
-    if (!nextStep || !nextStep.primary) {
-      hideNextStepPanel();
-      if (supportRow) {
-        supportRow.innerHTML = '';
-        supportRow.classList.add('aq-hidden');
-      }
-      return;
-    }
+  function renderNextStepPanel(nextStep, data) {
+    hideNextStepPanel();
+    if (!nextStep) return;
 
-    labelEl.textContent = nextStep.badge;
-    titleEl.textContent = nextStep.title;
-    textEl.textContent = nextStep.text;
-    removeNextStepToneClasses(panel);
-    panel.setAttribute('data-tone', nextStep.tone || 'momentum');
-    panel.classList.add('aq-next-step-' + (nextStep.tone || 'momentum'));
-    panel.classList.remove('aq-hidden');
-    if (masteryRow) {
-      masteryRow.classList.toggle('aq-mastery-row-reinforcement', nextStep.tone === 'reinforcement');
-    }
+    var main = $('#aq-next-step-primary');
+    main.appendChild(createNextStepActionButton(nextStep.primary, 'aq-main-btn'));
+    if (nextStep.forward) main.appendChild(createNextStepActionButton(nextStep.forward, 'aq-second-btn'));
 
-    primaryWrap.innerHTML = '';
-    var primaryButton = createNextStepActionButton(nextStep.primary, 'primary');
-    primaryWrap.appendChild(primaryButton);
-
-    secondaryWrap.innerHTML = '';
-    (nextStep.secondary || []).slice(0, 3).forEach(function (action) {
-      secondaryWrap.appendChild(createNextStepActionButton(action, 'secondary'));
+    var more = $('#aq-next-step-secondary');
+    nextStep.more.forEach(function (action) {
+      more.appendChild(createNextStepActionButton(action, 'aq-text-btn aq-text-btn-underlined'));
     });
-
-    triggerNextStepMicroInteractions(panel, primaryButton);
-
-    if (supportRow) {
-      supportRow.innerHTML = '';
-      supportRow.classList.add('aq-hidden');
-    }
+    showMessage('#aq-next-step-text', nextStepReason(nextStep.primary.id, data));
+    $('#aq-next-step-panel').classList.remove('aq-hidden');
   }
 
   function refreshNextStepPanelFromCurrentFeedback() {
-    if (!state.lastFeedbackContext || !state.lastFeedbackContext.data) return;
-
-    var feedbackData = state.lastFeedbackContext.data;
-    var recoveryOfferVisible = !!(
-      feedbackData.recovery_step_available &&
-      !feedbackData.session_complete &&
-      !feedbackData.recovery_step_result
-    );
-    var nextStepContext = buildNextStepContext(
-      feedbackData,
-      state.lastFeedbackContext.selectedKey,
-      recoveryOfferVisible
-    );
-    var availableActions = getAvailableNextStepActions(feedbackData, nextStepContext);
-    var nextStep = chooseNextLearningAction(nextStepContext, availableActions);
-    renderNextStepPanel(nextStep);
-
-    var nextBtn = $('#aq-btn-next');
-    if (nextBtn) {
-      nextBtn.classList.toggle('aq-hidden', !!(nextStep && nextStep.primary) || recoveryOfferVisible);
-    }
+    var feedback = state.lastFeedbackContext;
+    if (feedback && feedback.data) updateNextStep(feedback.data, feedback.selectedKey);
   }
 
-  function renderFeedback(data, selectedKey, options) {
-    options = options || {};
+  function updateNextStep(data, selectedKey) {
+    var canGuide = !!(data.recovery_step_available && !data.session_complete && !data.recovery_step_result);
+    var context = buildNextStepContext(data, selectedKey, canGuide);
+    renderNextStepPanel(chooseNextLearningAction(context, getAvailableNextStepActions(data, context)), data);
+  }
 
-    if (!data || !data.success) {
-      alert('Error: ' + (data && data.error ? data.error : 'Unknown'));
-      return;
-    }
-
-    state.confidenceDismissMenuOpen = false;
-    renderConfidenceUi();
-
+  function renderFeedback(data, selectedKey) {
     if (typeof data.questions_seen === 'number') state.questionsSeenSoFar = data.questions_seen;
     if (typeof data.session_score === 'number') state.sessionScore = data.session_score;
     if (data.max_questions) state.maxQuestionsCurrent = data.max_questions;
-
+    if (typeof data.next_difficulty === 'number') state.lastDifficulty = data.next_difficulty;
     state.lastTopic = (state.currentQuestion && state.currentQuestion.topic) || 'General';
-    if (typeof data.updated_mastery === 'number') {
-      state.lastMasteryPct = Math.round(data.updated_mastery * 100);
-    }
-    if (typeof data.next_difficulty === 'number') {
-      state.lastDifficulty = data.next_difficulty;
-    }
+    state.feedbackShown = true;
 
-    var submittedAnswerMeta = cloneAnswerMetaForFeedback(state.lastAnswerMeta, selectedKey);
-    if (data.recovery_step_result) {
-      state.lastFeedbackContext = null;
-    } else if (!options.isRestoredFeedback) {
-      state.lastFeedbackContext = {
-        data: cloneFeedbackContextData(data),
-        selectedKey: selectedKey || null,
-        answerMeta: submittedAnswerMeta,
-        submittedConfidence: submittedAnswerMeta.confidence,
-        confidenceProvided: submittedAnswerMeta.confidenceProvided,
-        explanationAlreadyUsed: false,
-        explanationFormats: createExplanationFormatsState()
-      };
-    }
+    state.lastFeedbackContext = {
+      data: cloneFeedbackContextData(data),
+      selectedKey: selectedKey,
+      answerMeta: state.lastAnswerMeta,
+      explanationAlreadyUsed: false,
+      explanationFormats: createExplanationFormatsState()
+    };
 
-    var correct = data.correct_answer;
-    ['A', 'B', 'C', 'D'].forEach(function (k) {
-      var b = $('#aq-opt-' + k);
-      if (!b) return;
-      if (k === correct) b.classList.add('correct');
-      if (k === selectedKey && k !== correct) b.classList.add('incorrect');
-    });
-
-    // Feedback banner
-    var banner = $('#aq-feedback-banner');
-    var icon = $('#aq-feedback-icon');
-    var label = $('#aq-feedback-label');
-    if (banner) {
-      banner.className = 'aq-feedback-banner ' + (data.is_correct ? 'correct' : 'incorrect');
-    }
-    if (icon) icon.textContent = data.is_correct ? '✓' : '✕';
-    if (label) {
-      label.textContent = data.recovery_step_result
-        ? (data.is_correct ? 'Recovery step complete' : 'Recovery step checked')
-        : (data.is_correct ? 'Correct!' : 'Incorrect');
-    }
-
-    var recoveryOfferVisible = !!(
-      data.recovery_step_available &&
-      !data.session_complete &&
-      !data.recovery_step_result
-    );
-
-    renderStructuredExplanationForFeedback(data, selectedKey, recoveryOfferVisible, {
-      textOverride: options.preserveExplanationText != null
-        ? options.preserveExplanationText
-        : null
-    });
+    $('#aq-recovery-intro').classList.add('aq-hidden');
+    markResult('#aq-opt-', selectedKey, data.correct_answer);
+    renderVerdict('#aq-feedback', '#aq-feedback-label', !!data.is_correct);
     hideExplainStatus();
-
-    var bridgeWrap = $('#aq-narrative-bridge');
-    var bridgeText = $('#aq-narrative-text');
-    var bridgeLabel = $('#aq-narrative-label');
-
-    if (bridgeWrap && bridgeText && bridgeLabel) {
-      if (recoveryOfferVisible) {
-        bridgeWrap.classList.add('aq-hidden');
-      } else if (data.recovery_step_result) {
-        bridgeLabel.textContent = 'Recovery step';
-        bridgeText.textContent = data.recovery_result_message || 'We\'ll return to the normal quiz now.';
-        bridgeWrap.classList.remove('aq-hidden');
-      } else if (data.session_complete) {
-        bridgeLabel.textContent = 'What happens next?';
-        bridgeText.textContent =
-          'You’ve finished this session. Open your results to see which topic to reinforce next and how your performance shaped the recommendation.';
-        bridgeWrap.classList.remove('aq-hidden');
-      } else if (data.narrative_bridge) {
-        bridgeLabel.textContent = 'Why and what is the next step?';
-        bridgeText.textContent = data.narrative_bridge;
-        bridgeWrap.classList.remove('aq-hidden');
-      } else {
-        bridgeWrap.classList.add('aq-hidden');
-      }
-    }
-
-    var pct = typeof data.updated_mastery === 'number'
-      ? Math.round(data.updated_mastery * 100)
-      : state.lastMasteryPct;
-    var fillEl = $('#aq-mastery-fill');
-    var pctEl = $('#aq-mastery-pct');
-    if (fillEl) fillEl.style.width = pct + '%';
-
-    var supportRow = $('#aq-support-row');
-    if (supportRow) {
-      supportRow.innerHTML = '';
-      supportRow.classList.add('aq-hidden');
-    }
-
-    var nextBtn = $('#aq-btn-next');
-    if (nextBtn) {
-      nextBtn.textContent = data.recovery_step_result
-        ? 'Continue Quiz →'
-        : (data.session_complete ? 'See Results →' : 'Next Question →');
-      nextBtn.onclick = data.recovery_step_result
-        ? function () { loadNextQuestion(); }
-        : data.session_complete
-          ? function () { showResults(data); }
-          : function () { loadNextQuestion(); };
-    }
-
-    var nextStepContext = buildNextStepContext(data, selectedKey, recoveryOfferVisible);
-    var availableActions = getAvailableNextStepActions(data, nextStepContext);
-    var nextStep = chooseNextLearningAction(nextStepContext, availableActions);
-    renderNextStepPanel(nextStep);
-
-       if (nextBtn) {
-      nextBtn.classList.toggle('aq-hidden', !!(nextStep && nextStep.primary));
-    }
-    if (pctEl) pctEl.textContent = pct + '%';
-    renderMasteryChange(data);
-
-    if (recoveryOfferVisible) {
-      showRecoveryCard(data);
-    } else {
-      hideRecoveryCard();
-    }
-
-    if (nextBtn) {
-      nextBtn.classList.toggle('aq-hidden', !!(nextStep && nextStep.primary) || recoveryOfferVisible);
-    }
-
-    var fb = $('#aq-feedback');
-    if (fb) fb.classList.remove('aq-hidden');
+    setExplanationText(data.explanation);
+    renderLevelAfterAnswer(data);
+    updateNextStep(data, selectedKey);
+    renderAsk();
+    focusOn('#aq-feedback-label');
   }
 
   // Shows "+2%" next to the mastery bar, and why, straight after each answer.
-  function renderMasteryChange(data) {
-    var badge = $('#aq-mastery-change');
-    var reason = $('#aq-mastery-reason');
-    if (!badge || !reason) return;
-
-    var change = data.mastery_change;
-    var isKnown = typeof change === 'number' && typeof data.updated_mastery === 'number';
-    badge.classList.toggle('aq-hidden', !isKnown);
-    reason.classList.toggle('aq-hidden', !isKnown || !data.mastery_reason);
-    if (!isKnown) return;
-
-    // Compare the rounded values, so the badge always agrees with the numbers shown.
-    var after = Math.round(data.updated_mastery * 100);
-    var points = after - Math.round((data.updated_mastery - change) * 100);
-    var direction = change > 0 ? 'up' : change < 0 ? 'down' : 'same';
-    var sign = { up: '+', down: '−', same: '' }[direction];
-    var size = points === 0 && change !== 0 ? Math.abs(change * 100).toFixed(1) : String(Math.abs(points));
-
-    badge.className = 'aq-mastery-change aq-mastery-change-' + direction;
-    badge.textContent = sign + size + '%';
-    badge.setAttribute('aria-hidden', 'true');
-
-    reason.textContent = '';
-    var spoken = document.createElement('span');
-    spoken.className = 'aq-visually-hidden';
-    spoken.textContent = 'Topic mastery ' + {
-      up: 'went up to ', down: 'went down to ', same: 'stayed at '
-    }[direction] + after + '%. ';
-    reason.appendChild(spoken);
-    reason.appendChild(document.createTextNode(data.mastery_reason || ''));
-  }
-
   function setExplanationText(text, options) {
-    options = options || {};
-    var expEl = $('#aq-explanation');
-    if (!expEl) return;
-
-    var feedbackData = state.lastFeedbackContext && state.lastFeedbackContext.data;
-    var selectedKey = state.lastFeedbackContext && state.lastFeedbackContext.selectedKey;
-    var recoveryOfferVisible = !!(
-      feedbackData &&
-      feedbackData.recovery_step_available &&
-      !feedbackData.session_complete &&
-      !feedbackData.recovery_step_result
-    );
-
-    if (feedbackData) {
-      renderStructuredExplanationForFeedback(feedbackData, selectedKey, recoveryOfferVisible, {
-        textOverride: text,
-        modeOverride: options.modeOverride || null,
-        forceExplanationAlreadyUsed: options.modeOverride === 'simple'
-      });
-      return;
-    }
-
-    stopExplanationReadAloud();
-    expEl.classList.remove('aq-explanation-loading');
-    expEl.setAttribute('data-explanation-body', text || '');
-    expEl.setAttribute('data-explanation-mode', 'standard');
-    expEl.setAttribute('data-explanation-takeaway', '');
-    expEl.removeAttribute('data-explanation-intro');
-    expEl.innerHTML =
-      '<div class="aq-explanation-card aq-explanation-correct">' +
-      '<div class="aq-explanation-card-header">' +
-      '<span class="aq-explanation-label">Explanation</span>' +
-      getReadAloudButtonMarkup() +
-      '</div>' +
-      '<h4 class="aq-explanation-title">Explanation</h4>' +
-      '<p class="aq-explanation-body">' + escapeHtml(normalizeExplanationText(text)) + '</p>' +
-      '</div>';
-    updateReadAloudButtonState();
+    var isSimple = !!(options && options.modeOverride === 'simple');
+    renderExplanation(isSimple ? 'explanation_already_used' : 'standard', isSimple ? 'With an analogy' : '',
+      normalizeExplanationText(text));
   }
-
-
 
   function setExplanationLoading(message) {
     var expEl = $('#aq-explanation');
@@ -3386,46 +2398,23 @@ if (textEl) {
     expEl.classList.add('aq-explanation-loading');
     expEl.removeAttribute('data-explanation-body');
     expEl.removeAttribute('data-explanation-mode');
-    expEl.removeAttribute('data-explanation-intro');
-    expEl.removeAttribute('data-explanation-takeaway');
-    expEl.innerHTML =
-      '<span class="aq-inline-spinner" aria-hidden="true"></span>' +
-      '<span>' + escapeHtml(message || 'Simplifying explanation…') + '</span>';
+    expEl.innerHTML = '<span class="aq-inline-spinner" aria-hidden="true"></span>' +
+      '<span role="status">' + escapeHtml(message) + '</span>';
     updateReadAloudButtonState();
   }
 
-  function getExplainStatusEl() {
-    var statusEl = $('#aq-explain-status');
-    if (statusEl) return statusEl;
-
-    var expEl = $('#aq-explanation');
-    if (!expEl || !expEl.parentNode) return null;
-
-    statusEl = document.createElement('div');
-    statusEl.id = 'aq-explain-status';
-    statusEl.className = 'aq-explain-status aq-hidden';
-    expEl.parentNode.insertBefore(statusEl, expEl.nextSibling);
-    return statusEl;
-  }
-
   function showExplainStatus(message) {
-    var statusEl = getExplainStatusEl();
-    if (!statusEl) return;
-    statusEl.textContent = message || '';
-    statusEl.classList.remove('aq-hidden');
+    showMessage('#aq-explain-status', message);
   }
 
   function hideExplainStatus() {
-    var statusEl = getExplainStatusEl();
-    if (!statusEl) return;
-    statusEl.textContent = '';
-    statusEl.classList.add('aq-hidden');
+    showMessage('#aq-explain-status', '');
   }
 
   function handleStartRecoveryStep() {
     if (state.recoveryStartPending) return;
 
-    setRecoveryCardLoading(true, 'start');
+    setRecoveryLoading(true, 'start');
     hideExplainStatus();
 
     jQuery.ajax({
@@ -3435,7 +2424,7 @@ if (textEl) {
       contentType: 'application/json',
       success: function (data) {
         if (!(data && data.success && data.worked_example_primer)) {
-          setRecoveryCardLoading(false);
+          setRecoveryLoading(false);
           showExplainStatus('Could not prepare the worked example just now.');
           return;
         }
@@ -3444,7 +2433,7 @@ if (textEl) {
         openWorkedExampleScreen(data.worked_example_primer);
       },
       error: function () {
-        setRecoveryCardLoading(false);
+        setRecoveryLoading(false);
         showExplainStatus('Could not prepare the worked example just now.');
       }
     });
@@ -3489,23 +2478,23 @@ if (textEl) {
   function handleDeclineRecoveryStep() {
     if (state.recoveryStartPending) return;
 
-    setRecoveryCardLoading(true, 'continue');
+    setRecoveryLoading(true, 'continue');
     jQuery.ajax({
       type: 'POST',
       url: urlDeclineRecovery,
       data: JSON.stringify({}),
       contentType: 'application/json',
       success: function (data) {
-        setRecoveryCardLoading(false);
+        setRecoveryLoading(false);
         if (!(data && data.success)) {
-          showExplainStatus('Could not continue normally just now.');
+          showExplainStatus('Could not continue just now. Please try again.');
           return;
         }
-        restoreFeedbackAfterRecoveryDecline();
+        loadNextQuestion();
       },
       error: function () {
-        setRecoveryCardLoading(false);
-        showExplainStatus('Could not continue normally just now.');
+        setRecoveryLoading(false);
+        showExplainStatus('Could not continue just now. Please try again.');
       }
     });
   }
@@ -3528,7 +2517,7 @@ if (textEl) {
           return;
         }
         state.workedExamplePrimer = null;
-        restoreFeedbackAfterRecoveryDecline();
+        loadNextQuestion();
       },
       error: function () {
         setWorkedExampleActionLoading(false);
@@ -4911,25 +3900,27 @@ if (textEl) {
       return;
     }
 
-    setLoading('Generating a similar question…');
+    showMessage('#aq-question-error', '');
+    setLoading('Finding a similar question…');
     jQuery.ajax({
       type: 'POST', url: urlSimilar,
       data: JSON.stringify({}), contentType: 'application/json',
       success: function (data) {
         if (data.success) renderQuestion({ success: true, question: data.question, questions_seen: state.questionsSeenSoFar });
-        else showScreen('question');
+        else showQuestionProblem('Could not find a similar question.');
       },
-      error: function () { showScreen('question'); }
+      error: function () { showQuestionProblem('Could not find a similar question.'); }
     });
   }
 
   function loadNextQuestion() {
-    setLoading('Generating your next question…');
+    showMessage('#aq-question-error', '');
+    setLoading('Preparing your next question…');
     jQuery.ajax({
       type: 'POST', url: runtime.handlerUrl(element, 'get_question'),
       data: JSON.stringify({}), contentType: 'application/json',
       success: function (data) { renderQuestion(data); },
-      error: function () { alert('Could not load next question.'); showScreen('start'); }
+      error: function () { showQuestionProblem('Could not load the next question.'); }
     });
   }
 
@@ -5247,8 +4238,6 @@ if (numEl) {
       if (el) el.textContent = els[sel];
     });
 
-    var pb = $('#aq-progress-bar');
-    if (pb) pb.style.width = '100%';
 
     renderSessionInsight(data);
     renderLectureMasterySummary(data);
@@ -6222,11 +5211,10 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
     selectedCourseId = activeCourseId;
     selectedContentIds = normalizedIds.slice();
     selectedMode = mode || 'normal_practice';
-    resetConfidenceSessionState();
     state.questionsSeenSoFar = 0;
     state.sessionScore = 0;
     state.lastTopic = '—';
-    state.lastMasteryPct = 50;
+    state.level = null;
     state.lastDifficulty = 3;
     setLoading('Preparing your quiz…');
     jQuery.ajax({
@@ -6307,19 +5295,12 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
     diagState.questionIndex = data.question_index || 0;
 
     var currentItemTarget = data.total_questions || getDiagnosticTargetForItem(diagState.items[diagState.itemIndex]);
-    var completedBeforeCurrent = getDiagnosticAnsweredBeforeCurrent();
-    var overallAnswered = completedBeforeCurrent + diagState.questionIndex;
-    var totalPlanned = getDiagnosticTotalPlannedQuestions();
-    var pct = totalPlanned > 0 ? Math.round((overallAnswered / totalPlanned) * 100) : 0;
-
-    var titleEl = $('#aq-diag-title');
     var subEl = $('#aq-diag-sub');
     var itemLbl = $('#aq-diag-item-label');
 
     if (subEl) {
-      subEl.textContent =
-        'Answer ' + currentItemTarget + ' questions so we can calibrate your starting level for "' +
-        escapeHtml(data.content_title || 'this lecture') + '".';
+      subEl.textContent = currentItemTarget + ' questions on "' + (data.content_title || 'this lecture') +
+        '". They set the level you start from. This is not graded.';
     }
 
     if (itemLbl) {
@@ -6328,106 +5309,82 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
         : '';
     }
 
-    var fillEl = $('#aq-diag-progress-fill');
-    var labelEl = $('#aq-diag-progress-label');
-    if (fillEl) fillEl.style.width = pct + '%';
-    if (labelEl) {
-      labelEl.textContent = 'Question ' + (data.question_index + 1) + ' of ' + currentItemTarget;
-    }
+    $('#aq-diag-progress-label').textContent = 'Question ' + (diagState.questionIndex + 1) + ' of ' + currentItemTarget;
+    renderSteps('#aq-diag-steps', diagState.questionIndex, currentItemTarget);
+    $('#aq-diag-badge-topic').textContent = q.topic || data.topic || 'General';
+    $('#aq-diag-question-text').textContent = q.question;
 
-    var topicBadge = $('#aq-diag-badge-topic');
-    if (topicBadge) topicBadge.textContent = q.topic || data.topic || 'General';
-
-    var qtEl = $('#aq-diag-question-text');
-    if (qtEl) qtEl.textContent = q.question;
-
-    ['A', 'B', 'C', 'D'].forEach(function (key) {
-      var btn = $('#aq-diag-opt-' + key);
-      if (!btn) return;
-      var textEl = btn.querySelector('.aq-opt-text');
-      if (textEl) textEl.textContent = q.options[key] || '';
-      btn.className = 'aq-opt';
-      btn.disabled = false;
-      btn.onclick = function () { handleDiagnosticOption(key); };
-    });
-
-    var fb = $('#aq-diag-feedback');
-    if (fb) fb.classList.add('aq-hidden');
+    diagState.feedbackShown = false;
+    diagState.chosenKey = null;
+    renderOptions('#aq-diag-opt-', q.options, handleDiagnosticOption);
+    $('#aq-diag-feedback').classList.add('aq-hidden');
+    showMessage('#aq-diag-error', '');
+    renderDiagnosticAsk();
 
     showScreen('diagnostic');
+    focusOn('#aq-diag-question-text');
   }
 
-  function handleDiagnosticOption(selectedKey) {
+  function renderDiagnosticAsk() {
+    renderCheckButton('#aq-diag-btn-check', diagState.chosenKey, diagState.answered && !diagState.feedbackShown);
+    if (diagState.feedbackShown) $('#aq-diag-btn-check').classList.add('aq-hidden');
+    $('#aq-diag-btn-next').classList.toggle('aq-hidden', !diagState.feedbackShown);
+  }
+
+  function handleDiagnosticOption(key) {
     if (diagState.answered) return;
+    diagState.chosenKey = key;
+    diagState.chosenAt = Date.now();
+    markChosen('#aq-diag-opt-', key);
+    showMessage('#aq-diag-error', '');
+    if (settings.answer_mode === 'instant') sendDiagnosticAnswer();
+    else renderDiagnosticAsk();
+  }
+
+  function sendDiagnosticAnswer() {
+    if (diagState.answered || !diagState.chosenKey) return;
+    var chosenKey = diagState.chosenKey;
     diagState.answered = true;
+    showMessage('#aq-diag-error', '');
+    lockOptions('#aq-diag-opt-', true);
+    renderDiagnosticAsk();
 
-    var timeSpentMs = Date.now() - (diagState.questionStart || Date.now());
-
-    $('#aq-diag-opt-' + selectedKey).classList.add('selected');
-    ['A', 'B', 'C', 'D'].forEach(function (k) {
-      var b = $('#aq-diag-opt-' + k);
-      if (b) b.disabled = true;
-    });
+    function allowRetry() {
+      diagState.answered = false;
+      lockOptions('#aq-diag-opt-', false);
+      renderDiagnosticAsk();
+      showMessage('#aq-diag-error', 'Your answer was not sent. Please try again.');
+    }
 
     jQuery.ajax({
       type: 'POST',
       url: urlSubmitDiagA,
       data: JSON.stringify({
-        selected_answer: selectedKey,
-        time_spent_ms: timeSpentMs
+        selected_answer: chosenKey,
+        time_spent_ms: diagState.chosenAt - (diagState.questionStart || diagState.chosenAt)
       }),
       contentType: 'application/json',
       success: function (data) {
-        renderDiagnosticFeedback(data, selectedKey);
+        if (!data || data.success === false) allowRetry();
+        else renderDiagnosticFeedback(data, chosenKey);
       },
-      error: function () {
-        alert('Could not submit assessment answer. Please try again.');
-        diagState.answered = false;
-
-        ['A', 'B', 'C', 'D'].forEach(function (k) {
-          var b = $('#aq-diag-opt-' + k);
-          if (b) {
-            b.disabled = false;
-            b.classList.remove('selected');
-          }
-        });
-      }
+      error: allowRetry
     });
   }
 
   function renderDiagnosticFeedback(data, selectedKey) {
-    // Colour the options
-    var correct = data.correct_answer;
-    ['A', 'B', 'C', 'D'].forEach(function (k) {
-      var b = $('#aq-diag-opt-' + k);
-      if (!b) return;
-      if (k === correct) b.classList.add('correct');
-      if (k === selectedKey && k !== correct) b.classList.add('incorrect');
-    });
+    diagState.feedbackShown = true;
+    markResult('#aq-diag-opt-', selectedKey, data.correct_answer);
+    renderVerdict('#aq-diag-feedback', '#aq-diag-feedback-label', !!data.is_correct);
+    $('#aq-diag-explanation').textContent = data.explanation || '';
 
-    var banner = $('#aq-diag-feedback-banner');
-    var icon = $('#aq-diag-feedback-icon');
-    var lbl = $('#aq-diag-feedback-label');
-    if (banner) banner.className = 'aq-feedback-banner ' + (data.is_correct ? 'correct' : 'incorrect');
-    if (icon) icon.textContent = data.is_correct ? '✓' : '✕';
-    if (lbl) lbl.textContent = data.is_correct ? 'Correct!' : 'Incorrect';
-
-    var expEl = $('#aq-diag-explanation');
-    if (expEl) expEl.textContent = data.explanation || '';
-
-    var isLastItem = data.last_item;
-    var isLastQ = data.last_question_for_item;
     var nextBtn = $('#aq-diag-btn-next');
-    if (nextBtn) {
-      if (isLastQ && isLastItem) nextBtn.textContent = 'Finish Assessment →';
-      else if (isLastQ) nextBtn.textContent = 'Next Lecture →';
-      else nextBtn.textContent = 'Next Question →';
-
-      nextBtn.onclick = function () { advanceDiagnostic(data); };
-    }
-
-    var fb = $('#aq-diag-feedback');
-    if (fb) fb.classList.remove('aq-hidden');
+    nextBtn.textContent = !data.last_question_for_item
+      ? 'Next question'
+      : data.last_item ? 'See your starting level' : 'Next lecture';
+    nextBtn.onclick = function () { advanceDiagnostic(data); };
+    renderDiagnosticAsk();
+    focusOn('#aq-diag-feedback-label');
   }
 
   function advanceDiagnostic(data) {
@@ -6537,7 +5494,6 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
 
   function finalizeDiagnosticSession() {
     setLoading('Starting your personalised quiz…');
-    resetConfidenceSessionState();
     jQuery.ajax({
       type: 'POST', url: urlFinalizeSession,
       data: JSON.stringify({}), contentType: 'application/json',
@@ -6621,26 +5577,23 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
     }
   });
 
-  var confidenceCloseBtn = $('#aq-confidence-close');
-  if (confidenceCloseBtn) confidenceCloseBtn.onclick = function (event) {
-    event.stopPropagation();
-    toggleConfidenceDismissMenu();
-  };
+  $('#aq-btn-check').onclick = sendChosenAnswer;
+  $('#aq-diag-btn-check').onclick = sendDiagnosticAnswer;
+  $('#aq-btn-leave').onclick = goHome;
 
-  var confidenceHideQuestionBtn = $('#aq-confidence-hide-question');
-  if (confidenceHideQuestionBtn) confidenceHideQuestionBtn.onclick = function () { handleConfidenceDismiss('question'); };
-
-  var confidenceHideSessionBtn = $('#aq-confidence-hide-session');
-  if (confidenceHideSessionBtn) confidenceHideSessionBtn.onclick = function () { handleConfidenceDismiss('session'); };
-
-  var confidenceCancelBtn = $('#aq-confidence-dismiss-cancel');
-  if (confidenceCancelBtn) confidenceCancelBtn.onclick = function () { closeConfidenceDismissMenu(); };
-
-  var recoveryStartBtn = $('#aq-btn-recovery-start');
-  if (recoveryStartBtn) recoveryStartBtn.onclick = handleStartRecoveryStep;
-
-  var recoverySkipBtn = $('#aq-btn-recovery-skip');
-  if (recoverySkipBtn) recoverySkipBtn.onclick = handleDeclineRecoveryStep;
+  settingsButtons().forEach(function (btn) {
+    btn.onclick = function (event) {
+      event.stopPropagation();
+      if (btn.getAttribute('aria-expanded') === 'true') closeSettings(true);
+      else openSettings();
+    };
+  });
+  $('#aq-btn-settings-close').onclick = function () { closeSettings(true); };
+  $('#aq-settings').addEventListener('change', saveSettings);
+  $('#aq-settings').addEventListener('submit', function (event) { event.preventDefault(); });
+  $('#aq-settings').addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') closeSettings(true);
+  });
 
   var workedContinueBtn = $('#aq-btn-worked-example-continue');
   if (workedContinueBtn) workedContinueBtn.onclick = handleContinueFromWorkedExample;
@@ -6649,11 +5602,7 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
   if (workedPracticeBtn) workedPracticeBtn.onclick = handlePracticeRecoveryStep;
 
   element.addEventListener('click', function (event) {
-    var wrap = $('#aq-confidence-box');
-    if (!wrap || wrap.classList.contains('aq-hidden')) return;
-    if (!state.confidenceDismissMenuOpen) return;
-    if (wrap.contains(event.target)) return;
-    closeConfidenceDismissMenu();
+    if (!$('#aq-settings').contains(event.target)) closeSettings();
   });
 
   var dashRetryBtn = $('#aq-btn-dashboard-retry');
@@ -7048,19 +5997,20 @@ if (navCounter) navCounter.textContent = (reviewState.questionIndex + 1) + ' / '
   }
 })();
 
+  // A to D choose an answer. Not with Ctrl, Cmd or Alt, so copying text (Ctrl+C) stays copying.
   document.addEventListener('keydown', function (e) {
-    var screen = element.querySelector('#aq-screen-question');
-    if (!screen || screen.classList.contains('aq-hidden')) return;
-    if (state.answered) return;
-
+    if (e.ctrlKey || e.metaKey || e.altKey || !e.key) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable) return;
     var key = e.key.toUpperCase();
-    if (['A', 'B', 'C', 'D'].indexOf(key) !== -1) {
-      var btn = $('#aq-opt-' + key);
-      if (btn && !btn.disabled) {
+    if (['A', 'B', 'C', 'D'].indexOf(key) === -1) return;
+    ['#aq-opt-', '#aq-diag-opt-'].forEach(function (prefix) {
+      var btn = $(prefix + key);
+      if (btn && btn.offsetParent && !btn.disabled) {
         e.preventDefault();
-        handleOptionClick(key);
+        btn.click();
+        btn.focus();
       }
-    }
+    });
   });
 
   // ── Init ────────────────────────────────────────────────────────────

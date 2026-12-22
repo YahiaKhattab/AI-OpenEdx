@@ -4130,7 +4130,10 @@ async def _generate_first_question(
 
     return {
         "success":          True,
-        "question":         question,
+        "question":         {
+            **question,
+            "topic_mastery": state["topic_mastery"].get(question.get("topic", topic), 0.5),
+        },
         "questions_seen":   0,
         "max_questions":    max_questions,
         "current_difficulty": int(question.get("difficulty", difficulty)),
@@ -4197,8 +4200,20 @@ def _set_session_followup_state(
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
+async def _with_topic_level(question: dict, student_id: str, course_id: str) -> dict:
+    """Add the learner's level in the question's topic, so the page can show it before the answer."""
+    state = await get_db().student_states.find_one(
+        {"student_id": student_id, "course_id": course_id}, {"topic_mastery": 1})
+    levels = (state or {}).get("topic_mastery") or {}
+    return {**question, "topic_mastery": levels.get(question.get("topic"), 0.5)}
+
+
 @router.post("/generate")
 async def generate(req: GenerateRequest):
+    return await _with_topic_level(await _next_question(req), req.student_id, req.course_id)
+
+
+async def _next_question(req: GenerateRequest) -> dict:
     """Generate next question — serve from cache if available."""
     try:
         state = await _get_state(req.student_id, req.course_id, [req.topic])
@@ -5721,7 +5736,7 @@ async def support_recovery_practice(req: RecoveryStartRequest):
 
     return {
         "success": True,
-        "question": question,
+        "question": {**question, "topic_mastery": state["topic_mastery"].get(req.topic, 0.5)},
         "recovery_topic": req.topic,
         "recovery_reason": offer.get("trigger_reason"),
         "recovery_reason_label": _recovery_reason_label(offer.get("trigger_reason")),
@@ -5994,10 +6009,11 @@ async def support_similar(req: GenerateRequest):
             source_text=req.source_text,
             course_id=req.course_id,
         )
-        return question
     except ValueError as e:
         raise HTTPException(status_code=503, detail=str(e))
-    
+    return await _with_topic_level(question, req.student_id, req.course_id)
+
+
 @router.post("/content/parse")
 async def parse_content(data: dict):
     """
