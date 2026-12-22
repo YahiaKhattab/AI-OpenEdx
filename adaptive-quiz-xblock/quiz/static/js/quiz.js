@@ -516,24 +516,23 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       '</div></div>';
   }
 
-  // Shows the first few and leaves the rest behind one button.
+  // Shows the first few. The button opens all of them in a box that scrolls, so the page stays short.
   function renderWithMore(listSel, moreSel, items, limit, moreLabel, toElement) {
     var list = $(listSel);
     var more = $(moreSel);
-    function render(visible) {
+    function render(isOpen) {
       list.innerHTML = '';
-      visible.forEach(function (item) { list.appendChild(toElement(item)); });
+      items.slice(0, isOpen ? items.length : limit).forEach(function (item) { list.appendChild(toElement(item)); });
+      list.scrollTop = 0;
+      list.classList.toggle('aq-scroll-box', isOpen);
+      if (isOpen) list.setAttribute('tabindex', '0');
+      else list.removeAttribute('tabindex');
+      more.textContent = isOpen ? 'Show fewer' : moreLabel;
+      more.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      more.onclick = function () { render(!isOpen); };
     }
-    render(items.slice(0, limit));
+    render(false);
     more.classList.toggle('aq-hidden', items.length <= limit);
-    more.textContent = moreLabel;
-    more.onclick = function () {
-      render(items);
-      more.classList.add('aq-hidden');
-      var next = list.children[limit];
-      var target = next && (next.matches('button') ? next : next.querySelector('button'));
-      if (target) target.focus();
-    };
   }
 
   function elementFrom(html) {

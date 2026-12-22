@@ -580,6 +580,56 @@
 }
 
 /* ── My progress ── */
+/* "Show all": every item, one line each where it fits, in a box that scrolls. */
+#aq-root .aq-scroll-box {
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--aq-control);
+  border-radius: 10px;
+}
+
+#aq-root .aq-scroll-box:focus-visible {
+  outline: 3px solid var(--aq-primary);
+  outline-offset: 2px;
+}
+
+#aq-root .aq-scroll-box > :is(.aq-topic, .aq-row) {
+  box-sizing: border-box;
+  min-height: 46px;
+  padding: 7px 14px;
+  line-height: 1.35;
+}
+
+#aq-root .aq-scroll-box > :first-child {
+  border-top: 0;
+}
+
+#aq-root .aq-scroll-box > .aq-topic {
+  grid-template-columns: minmax(0, 1fr) 84px 42px;
+  gap: 12px;
+}
+
+#aq-root .aq-scroll-box > .aq-topic > .aq-level-bar {
+  grid-row: auto;
+  grid-column: auto;
+}
+
+#aq-root .aq-scroll-box .aq-topic-name strong {
+  font-weight: 400;
+}
+
+#aq-root .aq-scroll-box .aq-topic-name span {
+  display: none;
+}
+
+#aq-root .aq-scroll-box .aq-small-btn {
+  margin-right: -10px;
+  padding-inline: 10px;
+  border-color: transparent;
+  background: none;
+  color: var(--aq-primary);
+}
+
 #aq-root .aq-banner {
   display: flex;
   flex-wrap: wrap;
