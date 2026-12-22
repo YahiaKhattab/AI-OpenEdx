@@ -1,6 +1,8 @@
 """A second AI model answers each question from the lecture before a learner sees it."""
 import asyncio
 import json
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -135,3 +137,90 @@ def test_checks_can_be_switched_off(checker, monkeypatch):
     monkeypatch.setattr(ai_engine, "VERIFY_QUESTIONS", False)
     assert "verified" not in generate()
     assert checker.checks == []
+
+
+# ── Questions the word and number rules used to reject ──────────────────────
+
+LECTURE = (
+    "Functional requirements describe the services a system provides to its users. "
+    "Nonfunctional requirements are constraints on those services, such as reliability, response time and security. "
+) * 8
+
+
+def scenario(key="A", text=None):
+    """Hard question with everyday words and a number that the lecture never uses."""
+    return json.dumps({
+        "question": text or (
+            "Suppose an online shop must email a receipt after each purchase, and must also stay available 99% of the "
+            "time during holiday sales. Given that, which classification best accounts for both statements?"),
+        "options": {
+            "A": "The receipt is functional, while the 99% target is a nonfunctional constraint",
+            "B": "Both statements are functional, because customers notice each of them directly",
+            "C": "The receipt is nonfunctional, while the 99% target describes a functional service",
+            "D": "Both statements are nonfunctional, because they allow faster holiday purchases"},
+        "correct_answer": key, "explanation": "A receipt is a service; availability limits how it is provided.",
+        "topic": "Requirements", "difficulty": 4})
+
+
+SCENARIO_ANSWER = json.loads(scenario())["options"]["A"]
+
+
+@pytest.fixture
+def hard(checker, providers):
+    for name in ("first", "second", "third"):
+        providers.reply(f"{name}-model", content=scenario())
+    checker.verdict = lambda prompt: checker.pick(prompt, SCENARIO_ANSWER)
+    return checker
+
+
+def generate_hard():
+    return asyncio.run(ai_engine.generate_question("Requirements", 4, LECTURE * 4))
+
+
+def test_the_example_is_one_the_rules_doubt():
+    _, reasons = ai_engine.validate_question(json.loads(scenario()), LECTURE)
+    assert set(reasons) == ai_engine.REASONS_LEFT_TO_CHECK
+
+
+def test_everyday_words_and_numbers_do_not_use_up_every_ai(hard, providers):
+    assert generate_hard()["verified"] is True
+    assert providers.calls == ["first-model"]
+
+
+def test_doubted_question_with_a_wrong_key_is_still_thrown_away(hard, providers):
+    providers.reply("first-model", content=scenario(key="B"))
+    result = generate_hard()
+    assert result["options"][result["correct_answer"]] == SCENARIO_ANSWER
+    assert providers.calls == ["first-model", "second-model"]
+
+
+def test_doubted_question_the_lecture_does_not_support_is_thrown_away(hard):
+    hard.verdict = lambda prompt: hard.pick(prompt, SCENARIO_ANSWER, supported=False)
+    with pytest.raises(ValueError):
+        generate_hard()
+
+
+def test_doubted_question_nobody_could_check_waits_as_a_reserve(hard, providers):
+    hard.verdict = lambda prompt: "no idea"
+    assert generate_hard()["verified"] is False
+    assert providers.calls == ["first-model", "second-model", "third-model"]
+
+
+def test_rules_still_decide_alone_when_checks_are_off(hard, providers, monkeypatch):
+    monkeypatch.setattr(ai_engine, "VERIFY_QUESTIONS", False)
+    generate_hard()
+    assert len(providers.calls) == 3
+
+
+def test_course_administration_is_still_refused():
+    q = json.loads(scenario(text="Suppose you miss the final exam. Given that, which rule most likely applies?"))
+    assert "admin_question" in ai_engine.validate_question(q, LECTURE)[1]
+
+
+def test_no_new_model_is_tried_after_the_time_limit(hard, providers, monkeypatch):
+    hard.verdict = lambda prompt: "no idea"  # keeps every question unconfirmed
+    monkeypatch.setattr(ai_engine, "GENERATION_TIME_LIMIT_SECONDS", 45)
+    clock = iter(range(0, 10_000, 40))
+    monkeypatch.setattr(ai_engine, "time", SimpleNamespace(time=time.time, monotonic=lambda: next(clock)))
+    assert generate_hard()["question"]
+    assert len(providers.calls) < 3

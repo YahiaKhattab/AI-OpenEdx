@@ -4,6 +4,7 @@ from uuid import uuid4
 import hashlib
 import json
 import logging
+import time
 from bson import ObjectId
 from app.models.quiz import (
     GenerateRequest, SubmitRequest, SubmitResponse, MasteryResponse,
@@ -62,6 +63,7 @@ _REPLENISH_IN_FLIGHT: set[str] = set()
 RECENT_QUESTION_HISTORY_LIMIT = 40
 RECENT_QUESTION_HISTORY_MAX_AGE = timedelta(days=14)
 LIVE_DEDUPE_MAX_ATTEMPTS = 3
+LIVE_RETRY_TIME_LIMIT_SECONDS = 30  # after this, a similar question beats a longer wait
 CONCEPT_DEDUPE_CACHE_SCAN_LIMIT = 8
 CONCEPT_DEDUPE_SESSION_SCAN_LIMIT = 12
 CHALLENGE_READY_AVG_MASTERY = TARGET_BAND[0]
@@ -1347,6 +1349,7 @@ async def _generate_question_with_soft_dedupe(
         else "default"
     )
 
+    started_at = time.monotonic()
     for attempt in range(1, attempts + 1):
         question = await generate_question(
             topic=topic,
@@ -1418,7 +1421,7 @@ async def _generate_question_with_soft_dedupe(
                 )
             return question
 
-        if attempt < attempts:
+        if attempt < attempts and time.monotonic() - started_at < LIVE_RETRY_TIME_LIMIT_SECONDS:
             retry_reason = "hash_concept_or_family"
             logger.info(
                 "[DEDUPE] Live retry course=%s topic=%s difficulty=%s attempt=%s reason=%s",
@@ -2138,19 +2141,10 @@ def _build_narrative_bridge(
     if is_correct:
         if next_topic != current_topic:
             if next_topic_mastery > 0.70:
-                return (
-                    f"You handled {current_topic} well, so normal practice briefly shifts to {next_topic} "
-                    f"for spaced review and retention at a {next_diff_label} level."
-                )
+                return f"Next: {next_topic}, to keep it fresh."
             if next_topic_mastery < 0.45:
-                return (
-                    f"You handled {current_topic} well, and normal practice now checks in on {next_topic} "
-                    f"because it still looks weaker."
-                )
-            return (
-                f"You handled {current_topic} well, so normal practice moves to {next_topic} "
-                f"because it is a good next step for growth."
-            )
+                return f"Next: {next_topic}, because it still looks weaker."
+            return f"Next: {next_topic}, a good place to grow."
 
         if next_difficulty > current_difficulty:
             return (

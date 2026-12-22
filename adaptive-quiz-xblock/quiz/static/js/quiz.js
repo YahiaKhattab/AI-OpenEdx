@@ -645,6 +645,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
 
       $('#aq-start-wait').classList.add('aq-hidden');
       $('#aq-find').classList.toggle('aq-hidden', allContentItems.length <= 6);
+      $('#aq-chosen').classList.toggle('aq-hidden', allContentItems.length < 2);
       renderResumeStrip();
       renderLectures();
       updateStart();
@@ -685,14 +686,14 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     visible.forEach(function (item) {
       var level = lectureLevel(item);
       var row = elementFrom(
-        '<label class="aq-pick"><input type="checkbox" name="lecture">' +
-        '<span class="aq-pick-text"><strong>' + escapeHtml(item.title || 'Untitled lecture') + '</strong>' +
-        '<span class="aq-pick-note">' + escapeHtml(lectureNote(item)) + '</span></span>' +
+        '<label class="aq-lecture"><input type="checkbox" name="lecture">' +
+        '<span class="aq-lecture-name">' + escapeHtml(item.title || 'Untitled lecture') + '</span>' +
         '<span class="aq-pick-level">' + (level === null
           ? '<span class="aq-pick-note">New</span>'
           : '<span class="aq-visually-hidden">Your level: ' + level + '%</span>' +
             '<span class="aq-level-bar" aria-hidden="true">' + levelBarHtml(level) + '</span>') +
         '</span></label>');
+      row.title = lectureNote(item);
       var box = row.querySelector('input');
       box.value = item.id;
       box.checked = selectedContentIds.map(String).indexOf(String(item.id)) !== -1;
@@ -754,6 +755,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         : challenge.message;
     });
 
+    $('#aq-chosen-count').textContent = selectedContentIds.length + ' of ' + allContentItems.length + ' chosen';
     $('#aq-btn-select-all').textContent = selectedContentIds.length === allContentItems.length ? 'Clear all' : 'Select all';
     var startBtn = $('#aq-btn-start');
     startBtn.disabled = !hasLecture;
@@ -1737,13 +1739,43 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     };
   }
 
-  function explanationStepsHtml(steps) {
-    return '<ol class="aq-explanation-step-list">' + steps.map(function (step) {
-      return '<li class="aq-explanation-step">' +
-        '<strong class="aq-explanation-step-title">' + escapeHtml(step.title) + '</strong> ' +
-        '<span class="aq-explanation-step-text">' + escapeHtml(step.text) + '</span>' +
-        '</li>';
-    }).join('') + '</ol>';
+  // One step at a time. All steps share one place, so the page keeps its height.
+  function explanationStepsHtml(steps, takeaway) {
+    if (takeaway) steps = steps.concat({ title: 'In short', text: takeaway });
+    return '<div class="aq-stepper">' +
+      '<div class="aq-stepper-steps">' + steps.map(function (step) {
+        return '<div class="aq-stepper-step" tabindex="-1">' +
+          '<strong>' + escapeHtml(step.title) + '</strong>' +
+          '<p>' + escapeHtml(step.text) + '</p>' +
+          '</div>';
+      }).join('') + '</div>' +
+      '<div class="aq-stepper-nav">' + steps.map(function (step, index) {
+        return '<button type="button" class="aq-stepper-dot" data-step="' + index + '" aria-label="Step ' + (index + 1) + ' of ' +
+          steps.length + ': ' + escapeHtml(step.title) + '">' + (index + 1) + '</button>';
+      }).join('') +
+      '<button type="button" class="aq-text-btn aq-stepper-next">Next step</button></div></div>';
+  }
+
+  function showExplanationStep(stepper, index, moveFocus) {
+    var steps = stepper.querySelectorAll('.aq-stepper-step');
+    steps.forEach(function (step, i) { step.classList.toggle('is-shown', i === index); });
+    stepper.querySelectorAll('.aq-stepper-dot').forEach(function (dot, i) {
+      if (i === index) dot.setAttribute('aria-current', 'step');
+      else dot.removeAttribute('aria-current');
+    });
+    stepper.querySelector('.aq-stepper-next').classList.toggle('is-off', index === steps.length - 1);
+    stepper.setAttribute('data-shown', index);
+    if (moveFocus) steps[index].focus({ preventScroll: true });
+  }
+
+  function changeExplanationStep(event) {
+    var stepper = event.target.closest('.aq-stepper');
+    if (!stepper) return;
+    var dot = event.target.closest('.aq-stepper-dot');
+    if (dot) showExplanationStep(stepper, parseInt(dot.getAttribute('data-step'), 10), true);
+    else if (event.target.closest('.aq-stepper-next')) {
+      showExplanationStep(stepper, parseInt(stepper.getAttribute('data-shown'), 10) + 1, true);
+    }
   }
 
   // Shows an explanation and keeps its plain text for "Read aloud".
@@ -1758,6 +1790,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       (title ? '<h4 class="aq-explanation-title">' + escapeHtml(title) + '</h4>' : '') +
       (body ? '<p class="aq-explanation-body">' + escapeHtml(body) + '</p>' : '') +
       (extraHtml || '');
+    var stepper = expEl.querySelector('.aq-stepper');
+    if (stepper) showExplanationStep(stepper, 0);
     updateReadAloudButtonState();
   }
 
@@ -1767,9 +1801,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
 
   function renderStepByStepExplanation(stepData) {
     var data = normalizeStepByStepExplanation(stepData);
-    renderExplanation('step_by_step_explanation', 'Step by step', data.intro,
-      explanationStepsHtml(data.steps) +
-      (data.takeaway ? '<p class="aq-explanation-body">' + escapeHtml(data.takeaway) + '</p>' : ''),
+    renderExplanation('step_by_step_explanation', 'Step by step', '',
+      explanationStepsHtml(data.steps, data.takeaway),
       [data.intro, spokenSteps(data.steps), data.takeaway].filter(Boolean).join(' '));
   }
 
@@ -1823,8 +1856,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     var bridge = normalizeConceptBridgeData(bridgeData);
     renderExplanation('concept_bridge', 'From ' + (bridge.fromTopic || 'an earlier topic') + ' to ' + (bridge.toTopic || 'this one'),
       bridge.intro,
-      explanationStepsHtml(bridge.steps) +
-      (bridge.takeaway ? '<p class="aq-explanation-body">' + escapeHtml(bridge.takeaway) + '</p>' : ''),
+      explanationStepsHtml(bridge.steps, bridge.takeaway),
       [bridge.intro, spokenSteps(bridge.steps), bridge.takeaway].filter(Boolean).join(' '));
   }
 
@@ -3315,6 +3347,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   });
 
   $('#aq-settings').addEventListener('change', saveSettings);
+  $('#aq-explanation').addEventListener('click', changeExplanationStep);
   $('#aq-settings').addEventListener('submit', function (event) { event.preventDefault(); });
   $('#aq-settings').addEventListener('keydown', function (event) {
     if (event.key === 'Escape') closeSettings(true);

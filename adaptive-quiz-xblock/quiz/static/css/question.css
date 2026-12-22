@@ -275,6 +275,64 @@
   list-style: decimal;
 }
 
+/* ── Help, one step at a time ── */
+#aq-root .aq-stepper-steps {
+  display: grid;
+}
+
+/* Hidden steps still take their space, so the buttons below never jump. */
+#aq-root .aq-stepper-step {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+#aq-root .aq-stepper-step.is-shown {
+  visibility: visible;
+}
+
+#aq-root .aq-stepper-step p {
+  margin-top: 4px;
+}
+
+#aq-root .aq-stepper-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 8px -12px 0 -8px;
+}
+
+#aq-root .aq-stepper-dot {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 8px solid transparent;
+  border-radius: 50%;
+  background: var(--aq-border) padding-box;
+  box-shadow: none;
+  color: var(--aq-text);
+  font: 600 14px/1 var(--aq-font);
+  text-shadow: none;
+  cursor: pointer;
+}
+
+#aq-root .aq-stepper-dot:hover {
+  background-color: var(--aq-selected);
+}
+
+#aq-root .aq-stepper-dot[aria-current] {
+  background-color: var(--aq-primary);
+  color: var(--aq-on-primary);
+}
+
+#aq-root .aq-stepper-next {
+  margin-left: auto;
+}
+
+#aq-root .aq-stepper-next.is-off {
+  visibility: hidden;
+}
+
 #aq-root .aq-explanation-loading {
   flex-direction: row;
   align-items: center;

@@ -195,12 +195,73 @@
   cursor: default;
 }
 
-#aq-root :is(.aq-pick, .aq-settings) input {
+#aq-root :is(.aq-pick, .aq-lecture, .aq-settings) input {
   flex: none;
   width: 20px;
   height: 20px;
   margin: 0;
   accent-color: var(--aq-primary);
+}
+
+/* Lectures: one line each, in a box that scrolls, so the start button stays near. */
+#aq-root .aq-lectures {
+  max-height: 356px;
+  overflow-y: auto;
+  border: 1px solid var(--aq-control);
+  border-radius: 10px;
+}
+
+#aq-root .aq-lectures:empty {
+  display: none;
+}
+
+#aq-root .aq-lecture {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: 46px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--aq-border);
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+#aq-root .aq-lecture:last-child {
+  border-bottom: 0;
+}
+
+#aq-root .aq-lecture:hover {
+  background: var(--aq-panel);
+}
+
+#aq-root .aq-lecture:has(input:checked) {
+  background: var(--aq-selected);
+}
+
+#aq-root .aq-lecture input:focus-visible {
+  outline-offset: 0;
+}
+
+#aq-root .aq-lecture-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Next to the choices, not at the bottom of a long list. */
+#aq-root #aq-start-form .aq-side-end {
+  margin-top: 0;
+}
+
+#aq-root .aq-chosen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px -12px -10px 0;
+  font-size: 14px;
+  color: var(--aq-soft);
 }
 
 #aq-root .aq-pick-text {
@@ -228,7 +289,7 @@
 
 #aq-root .aq-pick-level {
   flex: none;
-  width: 132px;
+  width: 84px;
 }
 
 #aq-root .aq-pick-level > .aq-pick-note {

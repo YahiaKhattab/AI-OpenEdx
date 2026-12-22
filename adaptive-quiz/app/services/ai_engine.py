@@ -435,6 +435,13 @@ Lecture text:
 VERIFY_QUESTIONS = os.getenv("VERIFY_QUESTIONS", "").strip().lower() not in {"0", "false", "no", "off"}
 CHECK_TIMEOUT_SECONDS = 10
 CHECK_MAX_TRIES = 2
+
+# Word and number counts cannot tell an invented fact from an ordinary example ("also",
+# "available", "99%"). When these are the only complaints, the second model decides.
+REASONS_LEFT_TO_CHECK = {"unsupported_numeric_detail", "too_many_out_of_source_specifics"}
+
+# No new model is tried after this. The LMS stops waiting for a question at 120 seconds.
+GENERATION_TIME_LIMIT_SECONDS = 45
 CHECK_PROMPT = """
 You check quiz questions before students see them. Use ONLY the lecture text below.
 
@@ -2157,7 +2164,6 @@ FORBIDDEN_QUESTION_MARKERS = [
     "office hours",
     "piazza",
     "access code",
-    "email",
     "course grade",
     "final exam",
     "midterm exam",
@@ -4541,6 +4547,7 @@ async def _generate_question_once(
     max_provider_model_attempts: int | None = None,
     generation_profile: str = "default",
     allow_last_resort: bool = True,
+    started_at: float | None = None,
 ) -> dict | tuple[dict, dict]:
     difficulty_label = {
     1: "very easy",
@@ -4633,6 +4640,10 @@ async def _generate_question_once(
     brittle_validation_failures = 0
     provider_failures = 0
     rate_limit_failures = 0
+    started_at = time.monotonic() if started_at is None else started_at
+
+    def _is_out_of_time() -> bool:
+        return time.monotonic() - started_at > GENERATION_TIME_LIMIT_SECONDS
 
     def _metadata_payload(
         *,
@@ -4692,6 +4703,8 @@ async def _generate_question_once(
             logger.info(f"[LLM] Trying provider={provider_name} models={models}")
 
             for model in models:
+                if _is_out_of_time():
+                    break
                 if (
                     effective_attempt_budget is not None
                     and provider_model_attempts >= effective_attempt_budget
@@ -4751,11 +4764,26 @@ async def _generate_question_once(
                         validation_profile=validation_profile,
                         course_id=course_id,
                     )
-                    if is_valid:
+                    left_to_check = (
+                        VERIFY_QUESTIONS
+                        and bool(reasons)
+                        and set(reasons) <= REASONS_LEFT_TO_CHECK
+                        and not _blocks_last_resort_accept_for_candidate(
+                            q, reasons, source_text=selected_context, course_id=course_id
+                        )
+                        and not (
+                            generation_profile == "git_challenge"
+                            and _git_challenge_safe_blocks_reserve_candidate(q, reasons, course_id)
+                        )
+                    )
+                    problem = None
+                    if is_valid or left_to_check:
                         q = _shuffle_question_options(q)
                         problem = await _question_problem(
                             client, q, selected_context, (provider_name, model)
                         )
+                    # A question the rules doubted needs a real confirmation, not just no objection.
+                    if is_valid or problem or (left_to_check and q["verified"]):
                         if problem:
                             msg = f"[LLM] Check failed provider={provider_name} model={model} problem={problem}"
                             logger.warning(msg)
@@ -4969,6 +4997,9 @@ async def _generate_question_once(
                             )
                     continue
 
+            if _is_out_of_time():
+                logger.warning("[LLM] Time limit reached topic=%s attempts=%s", topic, provider_model_attempts)
+                break
             if (
                 effective_attempt_budget is not None
                 and provider_model_attempts >= effective_attempt_budget
@@ -5101,6 +5132,7 @@ async def generate_question_with_metadata(
         and _is_fragile_git_topic_bucket(_git_topic_bucket(topic))
     )
 
+    started_at = time.monotonic()  # shared by every difficulty tried below
     while True:
         try:
             question, metadata = await _generate_question_once(
@@ -5112,6 +5144,7 @@ async def generate_question_with_metadata(
                 max_provider_model_attempts=max_provider_model_attempts,
                 generation_profile=generation_profile,
                 allow_last_resort=allow_last_resort,
+                started_at=started_at,
             )
             metadata = dict(metadata)
             metadata["requested_difficulty"] = difficulty
