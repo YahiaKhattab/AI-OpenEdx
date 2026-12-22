@@ -22,4 +22,5 @@ async def main():
     print(f"Explanation: {q['explanation']}")
     print(f"Difficulty: {q['difficulty']}")
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

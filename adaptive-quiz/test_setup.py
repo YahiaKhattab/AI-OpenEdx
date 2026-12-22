@@ -55,4 +55,5 @@ async def test():
 
         print("\n❌ All model attempts failed.")
 
-asyncio.run(test())
+if __name__ == "__main__":
+    asyncio.run(test())

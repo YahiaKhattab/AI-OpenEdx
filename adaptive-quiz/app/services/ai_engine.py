@@ -58,11 +58,11 @@ def _append_configured_provider_fallbacks(order: list[str]) -> list[str]:
 
 PROVIDER_ORDER = _csv_env(
     "PROVIDER_ORDER",
-    ["gemini", "groq", "cerebras", "fireworks", "mistral", "openrouter", "huggingface"]
+    ["groq", "gemini", "mistral", "openrouter", "cerebras", "huggingface", "fireworks"]
 )
 PROVIDER_ORDER = _append_configured_provider_fallbacks(PROVIDER_ORDER)
 
-DIAGNOSTIC_PROVIDER_PRIORITY = ["cerebras", "huggingface", "groq"]
+DIAGNOSTIC_PROVIDER_PRIORITY = ["groq", "cerebras", "huggingface"]
 GIT_CHALLENGE_SAFE_PROVIDER_ORDER = [
     "groq",
     "cerebras",
@@ -73,22 +73,13 @@ GIT_CHALLENGE_SAFE_PROVIDER_ORDER = [
     "huggingface",
 ]
 GIT_CHALLENGE_SAFE_MODEL_PREFERENCES = {
-    "groq": ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
-    "cerebras": ["llama-3.1-8b", "qwen-3-235b-a22b-instruct-2507"],
+    "groq": ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+    "cerebras": ["gpt-oss-120b"],
     "mistral": ["mistral-small-latest"],
     "gemini": ["gemini-3-flash-preview"],
-    "openrouter": [
-        "google/gemma-3-4b-it:free",
-        "google/gemma-4-26b-a4b-it:free",
-        "openai/gpt-oss-120b:free",
-        "openai/gpt-oss-20b:free",
-        "z-ai/glm-4.5-air:free",
-        "qwen/qwen3-next-80b-a3b-instruct:free",
-        "meta-llama/llama-3.3-70b-instruct:free",
-        "openrouter/free",
-    ],
-    "fireworks": ["accounts/fireworks/models/deepseek-v3p1"],
-    "huggingface": ["meta-llama/Llama-3.1-8B-Instruct:cerebras"],
+    "openrouter": ["openrouter/free"],
+    "fireworks": ["accounts/fireworks/models/deepseek-v4p1-flash"],
+    "huggingface": ["openai/gpt-oss-20b"],
 }
 GIT_CHALLENGE_SAFE_MODEL_LIMITS = {
     "groq": 2,
@@ -100,47 +91,19 @@ GIT_CHALLENGE_SAFE_MODEL_LIMITS = {
     "huggingface": 1,
 }
 
-# Keep provider model lists in env so you can tune them without editing code.
+# Providers retire models every few months. Override these lists in .env when that
+# happens, for example GROQ_MODELS=model-a,model-b, instead of editing code.
 PROVIDER_MODELS = {
-    "gemini": _csv_env("GEMINI_MODELS", ["gemini-3-flash-preview"]),
-    "groq": _csv_env("GROQ_MODELS", ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]),
-    "cerebras": _csv_env(
-        "CEREBRAS_MODELS",
-        [
-            "llama-3.1-8b",
-            "qwen-3-235b-a22b-instruct-2507",
-        ],
-    ),
-    "fireworks": _csv_env(
-        "FIREWORKS_MODELS",
-        [
-            "accounts/fireworks/models/deepseek-v3p1",
-            "accounts/fireworks/models/deepseek-v3p2",
-        ],
-    ),
-    "mistral": _csv_env(
-        "MISTRAL_MODELS",
-        [
-            "mistral-small-latest",
-            "mistral-medium-latest",
-            "mistral-large-latest",
-        ],
-    ),
+    "groq": _csv_env("GROQ_MODELS", ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]),
+    "gemini": _csv_env("GEMINI_MODELS", ["gemini-3-flash-preview", "gemini-flash-lite-latest"]),
+    "mistral": _csv_env("MISTRAL_MODELS", ["mistral-small-latest", "mistral-medium-latest"]),
     "openrouter": _csv_env(
         "OPENROUTER_MODELS",
-        [
-            "openrouter/free",
-            "openai/gpt-oss-120b:free",
-            "openai/gpt-oss-20b:free",
-            "z-ai/glm-4.5-air:free",
-            "google/gemma-4-26b-a4b-it:free",
-            "qwen/qwen3-next-80b-a3b-instruct:free",
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "google/gemma-3-4b-it:free",
-        ],
+        ["openrouter/free", "google/gemma-4-26b-a4b-it:free", "google/gemma-4-31b-it:free"],
     ),
-    # Example syntax shown by HF docs. Replace with another available model/provider if needed.
-    "huggingface": _csv_env("HF_MODELS", ["meta-llama/Llama-3.1-8B-Instruct:cerebras"]),
+    "cerebras": _csv_env("CEREBRAS_MODELS", ["gpt-oss-120b"]),
+    "huggingface": _csv_env("HF_MODELS", ["openai/gpt-oss-20b"]),
+    "fireworks": _csv_env("FIREWORKS_MODELS", ["accounts/fireworks/models/deepseek-v4p1-flash"]),
 }
 
 PROVIDERS = {
@@ -245,11 +208,25 @@ _provider_registry_audit()
 _PROVIDER_RUNTIME_AUDIT_LOGGED = False
 
 DIAGNOSTIC_PROVIDER_MODEL_PREFERENCES = {
-    "groq": ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
+    "groq": ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
 }
 
 OPENROUTER_SITE_URL = os.getenv("OPENROUTER_SITE_URL", "").strip()
 OPENROUTER_APP_NAME = os.getenv("OPENROUTER_APP_NAME", "").strip()
+
+# Errors that will repeat until someone changes a key, a balance or a model name.
+# Resting them keeps each question from paying for the same failure again.
+PROVIDER_REJECTION_COOLDOWNS = {
+    401: (3600, "key_rejected_401"),
+    402: (21600, "payment_required_402"),
+}
+MODEL_REJECTION_COOLDOWNS = {
+    400: (600, "request_not_accepted_400"),
+    403: (3600, "not_allowed_403"),
+    404: (86400, "model_not_found_404"),
+}
+INSTANT_REJECTION_STATUSES = set(PROVIDER_REJECTION_COOLDOWNS) | set(MODEL_REJECTION_COOLDOWNS)
+
 _PROVIDER_COOLDOWNS: dict[str, float] = {}
 _MODEL_COOLDOWNS: dict[str, float] = {}
 _PROVIDER_503_FAILURES: dict[str, list[float]] = {}
@@ -1944,15 +1921,21 @@ def _record_failure_cooldown(
     retry_after = _extract_retry_after_seconds(message)
     lowered = message.lower()
 
-    if provider_name == "huggingface" and status_code == 402:
-        seconds = retry_after if retry_after is not None else 21600
+    if status_code in PROVIDER_REJECTION_COOLDOWNS:
+        default_seconds, reason = PROVIDER_REJECTION_COOLDOWNS[status_code]
+        seconds = retry_after if retry_after is not None else default_seconds
         _set_provider_cooldown(provider_name, seconds)
         logger.info(
             "[LLM] Provider cooldown set provider=%s seconds=%s reason=%s",
             provider_name,
             seconds,
-            "payment_required_402",
+            reason,
         )
+        return
+
+    if status_code in MODEL_REJECTION_COOLDOWNS:
+        seconds, reason = MODEL_REJECTION_COOLDOWNS[status_code]
+        _set_model_cooldown(provider_name, model, seconds, reason)
         return
 
     if provider_name == "gemini":
@@ -1984,37 +1967,7 @@ def _record_failure_cooldown(
             )
         return
 
-    if provider_name == "cerebras" and status_code == 404 and (
-        "model_not_found" in lowered or "not found" in lowered
-    ):
-        logger.info(
-            "[LLM] Long model cooldown provider=%s model=%s seconds=%s reason=%s",
-            provider_name,
-            model,
-            86400,
-            "model_not_found",
-        )
-        _set_model_cooldown(provider_name, model, 86400, "model_not_found")
-        return
-
     if status_code == 429:
-        if provider_name == "groq":
-            if model == "llama-3.3-70b-versatile":
-                seconds = retry_after if retry_after is not None else 900
-                logger.info(
-                    "[LLM] Long model cooldown provider=%s model=%s seconds=%s reason=%s",
-                    provider_name,
-                    model,
-                    seconds,
-                    "rate_limit_429",
-                )
-            elif model == "llama-3.1-8b-instant":
-                seconds = retry_after if retry_after is not None else 30
-            else:
-                seconds = retry_after if retry_after is not None else 60
-            _set_model_cooldown(provider_name, model, seconds, "rate_limit_429")
-            return
-
         if provider_name == "openrouter":
             if _is_openrouter_daily_limit(message):
                 seconds = retry_after if retry_after is not None else 21600
@@ -4846,11 +4799,10 @@ async def _generate_question_once(
                             ),
                         )
 
-                    if e.status_code == 400:
-                        raise ValueError(
-                            f"Bad request sent to {e.provider}/{e.model}. "
-                            f"Check payload/model compatibility. Details: {e.message}"
-                        )
+                    # Dead models and rejected keys fail in milliseconds, so they do not
+                    # spend an attempt that a working provider could use.
+                    if e.status_code in INSTANT_REJECTION_STATUSES:
+                        provider_model_attempts -= 1
 
                     # fallback to next model/provider
                     continue
@@ -5205,11 +5157,6 @@ Respond with ONLY the simpler explanation text, no preamble.
                     logger.warning(msg)
                     all_failures.append(msg)
 
-                    if e.status_code == 400:
-                        raise ValueError(
-                            f"Bad request sent to {e.provider}/{e.model}. Details: {e.message}"
-                        )
-
                     continue
 
                 except Exception as e:
@@ -5473,11 +5420,6 @@ Rules:
                     msg = f"[LLM] HTTP failure step_by_step_explanation provider={e.provider} model={e.model} status={e.status_code} details={e.message}"
                     logger.warning(msg)
                     all_failures.append(msg)
-
-                    if e.status_code == 400:
-                        raise ValueError(
-                            f"Bad request sent to {e.provider}/{e.model}. Details: {e.message}"
-                        )
 
                     continue
 
@@ -5857,11 +5799,6 @@ Rules:
                     logger.warning(msg)
                     all_failures.append(msg)
 
-                    if e.status_code == 400:
-                        raise ValueError(
-                            f"Bad request sent to {e.provider}/{e.model}. Details: {e.message}"
-                        )
-
                     continue
 
                 except Exception as e:
@@ -5969,11 +5906,6 @@ async def extract_content_metadata(sample_text: str) -> dict:
                     msg = f"[LLM] HTTP failure metadata_extraction provider={e.provider} model={e.model} status={e.status_code} details={e.message}"
                     logger.warning(msg)
                     all_failures.append(msg)
-
-                    if e.status_code == 400:
-                        raise ValueError(
-                            f"Bad request sent to {e.provider}/{e.model}. Details: {e.message}"
-                        )
                     continue
 
                 except Exception as e:
