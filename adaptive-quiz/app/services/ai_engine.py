@@ -430,6 +430,29 @@ Lecture text:
 {text}
 """
 
+# A second model answers each new question from the lecture, without seeing the key.
+# Set VERIFY_QUESTIONS=false in .env to save AI calls.
+VERIFY_QUESTIONS = os.getenv("VERIFY_QUESTIONS", "").strip().lower() not in {"0", "false", "no", "off"}
+CHECK_TIMEOUT_SECONDS = 10
+CHECK_MAX_TRIES = 2
+CHECK_PROMPT = """
+You check quiz questions before students see them. Use ONLY the lecture text below.
+
+Question: {question}
+{options}
+
+Work out the answer from the lecture text, then reply with ONLY this JSON:
+{{"answer": "A", "also_correct": [], "supported": true}}
+
+- "answer": the letter of the best option, or "none" if no option is right.
+- "also_correct": letters of other options a fair teacher would also have to accept.
+  Leave it empty when the other options are wrong or clearly less accurate.
+- "supported": true if the lecture text contains what is needed to answer.
+
+Lecture text:
+{source_text}
+"""
+
 class ProviderHTTPError(Exception):
     def __init__(self, provider: str, model: str, status_code: int, message: str):
         self.provider = provider
@@ -4433,6 +4456,82 @@ def _difficulty_mismatch_reasons(
     return reasons
 
 
+def _check_models(author: tuple[str, str]) -> list[tuple[str, str]]:
+    """Models that can check a question now. The one that wrote it goes last."""
+    available = [
+        (provider, model)
+        for provider in PROVIDER_ORDER
+        if PROVIDERS.get(provider, {}).get("api_key") and _provider_cooldown_remaining(provider) <= 0
+        for model in PROVIDER_MODELS.get(provider, [])
+        if _model_cooldown_remaining(provider, model) <= 0
+    ]
+    return sorted(available, key=lambda candidate: candidate == author)
+
+
+def _read_check(raw: str, correct_answer: str) -> str | None:
+    """None when the question holds up, "" when the reply is unusable, else the problem."""
+    try:
+        reply = json.loads(_extract_json_object_text(raw) or raw)
+        answer = str(reply["answer"]).strip().upper()
+        others = {str(letter).strip().upper() for letter in reply.get("also_correct") or []}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return ""
+    if answer not in {"A", "B", "C", "D", "NONE"}:
+        return ""
+    if reply.get("supported") is False:
+        return "not_supported_by_lecture"
+    if answer != correct_answer:
+        return "answer_key_disputed"
+    if (others & {"A", "B", "C", "D"}) - {correct_answer}:
+        return "more_than_one_correct_answer"
+    return None
+
+
+async def _question_problem(
+    client: httpx.AsyncClient,
+    question: dict,
+    source_text: str,
+    author: tuple[str, str],
+) -> str | None:
+    """Have another model answer the question. Returns the problem, or None if usable.
+
+    Sets question["verified"]. When no model can check right now the question is still
+    used, marked as not verified, so a busy provider does not stop the quiz.
+    """
+    if not VERIFY_QUESTIONS:
+        return None
+
+    prompt = CHECK_PROMPT.format(
+        question=question["question"],
+        options="\n".join(f"{letter}) {text}" for letter, text in question["options"].items()),
+        source_text=source_text,
+    )
+    for provider, model in _check_models(author)[:CHECK_MAX_TRIES]:
+        try:
+            raw = await asyncio.wait_for(_call_model(client, provider, model, prompt), CHECK_TIMEOUT_SECONDS)
+        except ProviderHTTPError as e:
+            _record_failure_cooldown(e.provider, e.model, e.status_code, e.message)
+            continue
+        except Exception as e:
+            logger.info("[CHECK] No reply provider=%s model=%s error=%s", provider, model, _safe_exception_text(e))
+            continue
+
+        problem = _read_check(raw, question["correct_answer"])
+        if problem == "":
+            logger.info("[CHECK] Unusable reply provider=%s model=%s", provider, model)
+            continue
+        question["verified"] = problem is None
+        logger.info(
+            "[CHECK] topic=%s checked_by=%s/%s result=%s",
+            question.get("topic"), provider, model, problem or "confirmed",
+        )
+        return problem
+
+    question["verified"] = False
+    logger.warning("[CHECK] Question could not be checked topic=%s", question.get("topic"))
+    return None
+
+
 async def _generate_question_once(
     topic: str,
     difficulty: int,
@@ -4654,6 +4753,14 @@ async def _generate_question_once(
                     )
                     if is_valid:
                         q = _shuffle_question_options(q)
+                        problem = await _question_problem(
+                            client, q, selected_context, (provider_name, model)
+                        )
+                        if problem:
+                            msg = f"[LLM] Check failed provider={provider_name} model={model} problem={problem}"
+                            logger.warning(msg)
+                            all_failures.append(msg)
+                            continue
                         logger.info(f"[LLM] SUCCESS provider={provider_name} model={model} topic={topic} difficulty={difficulty}")
                         if return_metadata:
                             return q, _metadata_payload(
@@ -4919,6 +5026,18 @@ async def _generate_question_once(
 
     if reserve_candidate is not None:
         question = _shuffle_question_options(reserve_candidate["question"])
+        async with httpx.AsyncClient(timeout=30) as client:
+            problem = await _question_problem(
+                client,
+                question,
+                selected_context,
+                (reserve_candidate["provider"], reserve_candidate["model"]),
+            )
+        if problem:
+            all_failures.append(f"[LLM] Last resort check failed problem={problem}")
+            reserve_candidate = None
+
+    if reserve_candidate is not None:
         logger.warning(
             "[LLM] LAST_RESORT_ACCEPT provider=%s model=%s strict_reasons=%s",
             reserve_candidate["provider"],

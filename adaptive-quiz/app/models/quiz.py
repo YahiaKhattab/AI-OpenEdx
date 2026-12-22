@@ -38,6 +38,9 @@ class SubmitResponse(BaseModel):
     is_correct:                      bool
     explanation:                     str
     updated_mastery:                 float
+    # Change caused by this answer (0.02 means 2 points), and why, in plain words.
+    mastery_change:                  float | None = None
+    mastery_reason:                  str | None = None
     next_difficulty:                 int
     next_topic:                      str
     next_mode:                       str

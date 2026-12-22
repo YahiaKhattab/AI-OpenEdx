@@ -127,6 +127,48 @@ def _calibrated_evidence(mastery, correct, *, time_weight, confidence, difficult
     return mastery + SURPRISE_FACTOR * weight * (float(correct) - predicted)
 
 
+def explain_mastery_change(
+    mastery: float,
+    correct: bool,
+    time_ms: int,
+    time_context: str | None = None,
+    confidence: str | None = None,
+    difficulty: int | None = None,
+    rule: str = DEFAULT_MASTERY_RULE,
+) -> str | None:
+    """One or two plain sentences for the learner. mastery is the value before the answer."""
+    if rule != "calibrated":
+        return None
+
+    difficulty = difficulty or select_difficulty(mastery)
+    predicted = p_correct(mastery_to_theta(mastery), DIFFICULTY_B[difficulty])
+    if predicted < 0.5:
+        reason = (
+            "This question was harder than your level, so getting it right counts more."
+            if correct else
+            "This question was harder than your level, so the mistake counts less."
+        )
+    elif predicted > TARGET_BAND[1]:
+        reason = (
+            "This question was easy for your level, so it counts a little."
+            if correct else
+            "This question was easy for your level, so the mistake counts more."
+        )
+    else:
+        reason = (
+            "You answered a question at your level correctly."
+            if correct else
+            "This question was at your level, so there is something to review here."
+        )
+
+    if normalize_confidence_level(confidence) == "low":
+        reason += " You were not sure, so it counts less."
+    elif compute_time_weight(time_ms, time_context=time_context) < 1.0:
+        speed = "answered very quickly" if time_ms < 8_000 else "took longer than usual"
+        reason += f" You {speed}, so it counts less."
+    return reason
+
+
 MASTERY_RULES = {
     "calibrated": _calibrated_evidence,
     "thesis": _thesis_evidence,

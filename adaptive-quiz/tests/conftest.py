@@ -76,6 +76,8 @@ def providers(monkeypatch):
         "PROVIDERS",
         {n: {"endpoint": f"https://{n}.test/chat", "api_key": "fake"} for n in names},
     )
+    # Most tests are about generation. test_question_checks.py turns this on.
+    monkeypatch.setattr(ai_engine, "VERIFY_QUESTIONS", False)
     for store in ("_PROVIDER_COOLDOWNS", "_MODEL_COOLDOWNS", "_PROVIDER_503_FAILURES"):
         monkeypatch.setattr(ai_engine, store, {})
     return fake

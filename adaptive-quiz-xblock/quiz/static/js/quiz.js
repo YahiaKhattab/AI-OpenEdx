@@ -3259,8 +3259,6 @@ if (textEl) {
     var fillEl = $('#aq-mastery-fill');
     var pctEl = $('#aq-mastery-pct');
     if (fillEl) fillEl.style.width = pct + '%';
-    var delta = pct - state.lastMasteryPct;
-    var delta
 
     var supportRow = $('#aq-support-row');
     if (supportRow) {
@@ -3288,13 +3286,8 @@ if (textEl) {
        if (nextBtn) {
       nextBtn.classList.toggle('aq-hidden', !!(nextStep && nextStep.primary));
     }
-    var deltaText = '';
-    if (typeof delta === 'number' && delta !== 0) {
-        deltaText = delta > 0 ? ' ↑' : ' ↓';
-    }
-    if (pctEl) {
-        pctEl.textContent = pct + '%' + deltaText;
-    }
+    if (pctEl) pctEl.textContent = pct + '%';
+    renderMasteryChange(data);
 
     if (recoveryOfferVisible) {
       showRecoveryCard(data);
@@ -3308,6 +3301,39 @@ if (textEl) {
 
     var fb = $('#aq-feedback');
     if (fb) fb.classList.remove('aq-hidden');
+  }
+
+  // Shows "+2%" next to the mastery bar, and why, straight after each answer.
+  function renderMasteryChange(data) {
+    var badge = $('#aq-mastery-change');
+    var reason = $('#aq-mastery-reason');
+    if (!badge || !reason) return;
+
+    var change = data.mastery_change;
+    var isKnown = typeof change === 'number' && typeof data.updated_mastery === 'number';
+    badge.classList.toggle('aq-hidden', !isKnown);
+    reason.classList.toggle('aq-hidden', !isKnown || !data.mastery_reason);
+    if (!isKnown) return;
+
+    // Compare the rounded values, so the badge always agrees with the numbers shown.
+    var after = Math.round(data.updated_mastery * 100);
+    var points = after - Math.round((data.updated_mastery - change) * 100);
+    var direction = change > 0 ? 'up' : change < 0 ? 'down' : 'same';
+    var sign = { up: '+', down: '−', same: '' }[direction];
+    var size = points === 0 && change !== 0 ? Math.abs(change * 100).toFixed(1) : String(Math.abs(points));
+
+    badge.className = 'aq-mastery-change aq-mastery-change-' + direction;
+    badge.textContent = sign + size + '%';
+    badge.setAttribute('aria-hidden', 'true');
+
+    reason.textContent = '';
+    var spoken = document.createElement('span');
+    spoken.className = 'aq-visually-hidden';
+    spoken.textContent = 'Topic mastery ' + {
+      up: 'went up to ', down: 'went down to ', same: 'stayed at '
+    }[direction] + after + '%. ';
+    reason.appendChild(spoken);
+    reason.appendChild(document.createTextNode(data.mastery_reason || ''));
   }
 
   function setExplanationText(text, options) {

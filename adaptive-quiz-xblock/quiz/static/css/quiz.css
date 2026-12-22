@@ -2021,6 +2021,46 @@
   transition: color .18s var(--aq-ease);
 }
 
+.aq-mastery-change {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.aq-mastery-change-up {
+  color: #047857;
+  background: var(--aq-success-bg);
+}
+
+.aq-mastery-change-down {
+  color: #92400E;
+  background: var(--aq-amber-light);
+}
+
+.aq-mastery-change-same {
+  color: #4B5563;
+  background: var(--aq-bg);
+}
+
+.aq-mastery-reason {
+  margin: -8px 0 16px;
+  font-size: .8rem;
+  line-height: 1.5;
+  color: #4B5563;
+}
+
+.aq-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .aq-mastery-row-reinforcement .aq-mastery-label,
 .aq-mastery-row-reinforcement .aq-mastery-val {
   color: var(--aq-success);

@@ -1975,6 +1975,8 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             "correct_answer": question.get("correct_answer", ""),
             "explanation": question.get("explanation", ""),
             "updated_mastery": submit_resp.get("updated_mastery", 0.5),
+            "mastery_change": submit_resp.get("mastery_change"),
+            "mastery_reason": submit_resp.get("mastery_reason"),
             "next_difficulty": self.current_difficulty,
             "support_features": submit_resp.get("support_features", []),
             "questions_seen": self.questions_seen,

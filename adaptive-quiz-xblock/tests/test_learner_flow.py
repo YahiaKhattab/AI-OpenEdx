@@ -130,3 +130,11 @@ def test_grade_never_exceeds_full_marks(block, call):
 def test_student_page_loads_its_files(block):
     page = block.student_view()
     assert "aq-screen-start" in page.content
+
+
+def test_learner_sees_how_and_why_mastery_changed(call, backend):
+    start(call)
+    backend.submit_reply = {"is_correct": True, "updated_mastery": 0.52, "mastery_change": 0.02,
+                            "mastery_reason": "Because."}
+    reply = call("submit_answer", selected_answer="B")
+    assert (reply["mastery_change"], reply["mastery_reason"]) == (0.02, "Because.")

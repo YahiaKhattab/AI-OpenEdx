@@ -15,6 +15,7 @@ from app.models.quiz import (
 )
 from app.services.adaptation import (
     get_initial_student_state,
+    explain_mastery_change,
     process_answer,
     normalize_confidence_level,
     select_next_topic,
@@ -47,7 +48,7 @@ from app.db.mongodb import get_db
 import asyncio
 
 router = APIRouter(prefix="/api/quiz", tags=["quiz"])
-CACHE_PROMPT_VERSION = "quiz-cache-v8"
+CACHE_PROMPT_VERSION = "quiz-cache-v9"  # v9: questions are checked before they are cached
 CACHE_UNUSED_TTL_DAYS = 14
 CACHE_USED_TTL_DAYS = 7
 DEFAULT_CACHE_TARGET = 1
@@ -4598,20 +4599,24 @@ async def submit(req: SubmitRequest):
     is_retry = earlier_entry is not None
     if is_retry:
         is_correct = bool(earlier_entry.get("is_correct"))
+        mastery_change = earlier_entry.get("mastery_change")
+        mastery_reason = earlier_entry.get("mastery_reason")
     elif _is_finished_session_doc(session_doc_before):
         raise HTTPException(status_code=409, detail="This session is already finished.")
     else:
         # Run adaptive logic
-        state = process_answer(
-            state=state,
-            topic=req.topic,
-            correct=is_correct,
-            time_ms=req.time_spent_ms,
-            time_context=req.time_context,
-            confidence=normalized_confidence,
-            difficulty=max(1, min(5, req.difficulty)),
-            rule=MASTERY_RULE,
-        )
+        mastery_before = state["topic_mastery"][req.topic]
+        evidence = {
+            "correct": is_correct,
+            "time_ms": req.time_spent_ms,
+            "time_context": req.time_context,
+            "confidence": normalized_confidence,
+            "difficulty": max(1, min(5, req.difficulty)),
+            "rule": MASTERY_RULE,
+        }
+        state = process_answer(state=state, topic=req.topic, **evidence)
+        mastery_change = round(state["topic_mastery"][req.topic] - mastery_before, 4)
+        mastery_reason = explain_mastery_change(mastery_before, **evidence)
 
     # Decide next parameters (scoped to current session topics)
     allowed_topics = state.get("session_topics") or list(state["topic_mastery"].keys()) or [req.topic]
@@ -4717,6 +4722,8 @@ async def submit(req: SubmitRequest):
             "time_spent_ms": req.time_spent_ms,
             "time_context": _normalize_recovery_time_context(req.time_context) or "unknown",
             "confidence": normalized_confidence,
+            "mastery_change": mastery_change,
+            "mastery_reason": mastery_reason,
             "support_features_shown": support_features,
             "logged_at": question_logged_at,
             "is_recovery_step": False,
@@ -4781,6 +4788,8 @@ async def submit(req: SubmitRequest):
         is_correct=is_correct,
         explanation="See the question explanation field.",
         updated_mastery=updated_mastery,
+        mastery_change=mastery_change,
+        mastery_reason=mastery_reason,
         next_difficulty=next_difficulty,
         next_topic=next_topic,
         next_mode=next_mode,

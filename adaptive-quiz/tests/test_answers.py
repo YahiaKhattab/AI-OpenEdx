@@ -139,6 +139,23 @@ def test_submit_uses_the_configured_mastery_rule_and_the_question_difficulty(db,
     asyncio.run(run())
 
 
+def test_every_answer_reports_how_mastery_changed_and_why(db):
+    async def run():
+        session_id = await new_session()
+        right = await routes.submit(answer(session_id, difficulty=5))
+        assert right.mastery_change == pytest.approx(right.updated_mastery - 0.5, abs=1e-4)
+        assert right.mastery_change > 0 and right.mastery_reason
+
+        wrong = await routes.submit(answer(session_id, uid="q2", selected="B", difficulty=1))
+        assert wrong.mastery_change == pytest.approx(wrong.updated_mastery - right.updated_mastery, abs=1e-4)
+        assert wrong.mastery_change < 0 and wrong.mastery_reason != right.mastery_reason
+
+        _, session = await saved(db, session_id)
+        assert [entry["mastery_change"] for entry in session["question_log"]] == [
+            right.mastery_change, wrong.mastery_change]
+    asyncio.run(run())
+
+
 def test_indexes_cover_the_frequent_lookups(db):
     asyncio.run(mongodb.ensure_indexes())
 
