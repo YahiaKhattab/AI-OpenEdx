@@ -1,6 +1,8 @@
 import os
 from dotenv import load_dotenv
 
+from app.services.adaptation import DEFAULT_MASTERY_RULE, MASTERY_RULES
+
 load_dotenv()
 
 MONGODB_URI = os.getenv("MONGODB_URI")
@@ -14,6 +16,12 @@ PROVIDER_KEY_NAMES = (
     "HF_TOKEN",
     "FIREWORKS_API_KEY",
 )
+
+# "calibrated" is the default. "thesis" is the rule used in the thesis study.
+MASTERY_RULE = os.getenv("MASTERY_RULE", "").strip().lower() or DEFAULT_MASTERY_RULE
+
+if MASTERY_RULE not in MASTERY_RULES:
+    raise ValueError(f"MASTERY_RULE must be one of: {', '.join(MASTERY_RULES)}")
 
 if not MONGODB_URI:
     raise ValueError("Missing MONGODB_URI")

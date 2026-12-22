@@ -41,6 +41,7 @@ from app.services.ai_engine import (
     ensure_question_concept_focus,
     is_csen603_git_workflow_scope,
 )
+from app.config import MASTERY_RULE
 from app.services.pdf_parser import extract_text_from_pdf_base64
 from app.db.mongodb import get_db
 import asyncio
@@ -4608,6 +4609,8 @@ async def submit(req: SubmitRequest):
             time_ms=req.time_spent_ms,
             time_context=req.time_context,
             confidence=normalized_confidence,
+            difficulty=max(1, min(5, req.difficulty)),
+            rule=MASTERY_RULE,
         )
 
     # Decide next parameters (scoped to current session topics)

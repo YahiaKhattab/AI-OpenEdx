@@ -1,4 +1,4 @@
-"""The adaptive rules. The first tests record today's thesis behaviour on purpose."""
+"""The adaptive rules: the calibrated default, and the rule used in the thesis study."""
 import pytest
 
 from app.services import adaptation as rules
@@ -14,12 +14,59 @@ def test_difficulty_follows_mastery(mastery, difficulty):
     (True, None, 0.5075), (True, "low", 0.506), (True, "high", 0.5086),
     (False, None, 0.494), (False, "low", 0.4955), (False, "high", 0.4928)])
 def test_mastery_step_in_the_thesis_version(correct, confidence, expected):
-    assert rules.update_mastery(0.5, correct, 15000, confidence=confidence) == pytest.approx(expected, abs=1e-4)
+    after = rules.update_mastery(0.5, correct, 15000, confidence=confidence, rule="thesis")
+    assert after == pytest.approx(expected, abs=1e-4)
+
+
+def test_thesis_version_ignores_question_difficulty():
+    assert len({rules.update_mastery(0.5, True, 15000, difficulty=d, rule="thesis") for d in range(1, 6)}) == 1
+
+
+@pytest.mark.parametrize("correct, difficulty, expected", [
+    (True, 2, 0.5242), (False, 2, 0.4342),   # expected question: a mistake says more than a success
+    (True, 5, 0.5793), (False, 5, 0.4893),   # very hard: a success says more
+    (True, 1, 0.5107), (False, 1, 0.4207)])  # very easy: a mistake says more
+def test_calibrated_step_depends_on_how_surprising_the_answer_is(correct, difficulty, expected):
+    assert rules.update_mastery(0.5, correct, 15000, difficulty=difficulty) == pytest.approx(expected, abs=1e-4)
+
+
+def test_calibrated_mastery_does_not_drift_when_answers_match_the_prediction():
+    for mastery in (0.2, 0.5, 0.8):
+        difficulty = rules.select_difficulty(mastery)
+        chance = rules.p_correct(rules.mastery_to_theta(mastery), rules.DIFFICULTY_B[difficulty])
+        up = rules.update_mastery(mastery, True, 15000, difficulty=difficulty) - mastery
+        down = rules.update_mastery(mastery, False, 15000, difficulty=difficulty) - mastery
+        assert chance * up + (1 - chance) * down == pytest.approx(0, abs=1e-4)
+
+
+@pytest.mark.parametrize("correct", [True, False])
+def test_weaker_evidence_moves_calibrated_mastery_less(correct):
+    def step(**kw):
+        return abs(rules.update_mastery(0.5, correct, **{"time_ms": 15000, "difficulty": 2, **kw}) - 0.5)
+    assert step(confidence="low") < step() < step(confidence="high")
+    assert step(time_ms=3000) < step()
+    assert step(time_ms=90000) < step(time_ms=90000, time_context="distracted")
+
+
+def test_calibrated_rule_reaches_the_next_level_within_one_session():
+    def answers_needed(rule):
+        mastery, count = 0.5, 0
+        while rules.select_difficulty(mastery) < 3:
+            mastery = rules.update_mastery(mastery, True, 15000, difficulty=rules.select_difficulty(mastery), rule=rule)
+            count += 1
+        return count
+    assert (answers_needed("calibrated"), answers_needed("thesis")) == (6, 14)
+
+
+def test_unknown_rule_is_refused():
+    with pytest.raises(ValueError, match="Unknown mastery rule"):
+        rules.update_mastery(0.5, True, 15000, rule="typo")
 
 
 def test_mastery_stays_between_zero_and_one():
-    assert rules.update_mastery(1.0, True, 15000) == 1.0
-    assert rules.update_mastery(0.0, False, 15000) == 0.0
+    for rule in rules.MASTERY_RULES:
+        assert rules.update_mastery(1.0, True, 15000, difficulty=5, rule=rule) == 1.0
+        assert rules.update_mastery(0.0, False, 15000, difficulty=1, rule=rule) == 0.0
 
 
 def test_a_learner_weak_everywhere_starts_from_the_strongest_weak_topic():

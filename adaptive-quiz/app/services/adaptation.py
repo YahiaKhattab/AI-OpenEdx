@@ -1,6 +1,10 @@
 import math
 
 EMA_ALPHA = 0.15
+# How strongly a surprising answer counts in the calibrated rule. Chosen with
+# scripts/compare_mastery_rules.py: 0.6 gave the lowest error with and without guessing.
+SURPRISE_FACTOR = 0.6
+DEFAULT_MASTERY_RULE = "calibrated"
 DIFFICULTY_B = {
     1: -2.0,
     2: -1.0,
@@ -85,18 +89,48 @@ def update_mastery(
     time_ms: int,
     time_context: str | None = None,
     confidence: str | None = None,
+    difficulty: int | None = None,
+    rule: str = DEFAULT_MASTERY_RULE,
 ) -> float:
-    time_weight = compute_time_weight(time_ms, time_context=time_context)
-    normalized_confidence = normalize_confidence_level(confidence)
-    if correct:
-        confidence_multiplier = CONFIDENCE_CORRECT_MULTIPLIER.get(normalized_confidence, 1.0)
-        raw_delta = 0.05 * time_weight * confidence_multiplier
-    else:
-        confidence_multiplier = CONFIDENCE_INCORRECT_MULTIPLIER.get(normalized_confidence, 1.0)
-        raw_delta = -0.04 * confidence_multiplier
-    candidate   = current_mastery + raw_delta
-    new_mastery = current_mastery * (1 - EMA_ALPHA) + candidate * EMA_ALPHA
+    """Blend the current mastery with the evidence from one answer (thesis eq. 3.3)."""
+    if rule not in MASTERY_RULES:
+        raise ValueError(f"Unknown mastery rule: {rule}")
+    evidence = MASTERY_RULES[rule](
+        current_mastery,
+        correct,
+        time_weight=compute_time_weight(time_ms, time_context=time_context),
+        confidence=normalize_confidence_level(confidence),
+        difficulty=difficulty,
+    )
+    new_mastery = (1 - EMA_ALPHA) * current_mastery + EMA_ALPHA * evidence
     return round(max(0.0, min(1.0, new_mastery)), 4)
+
+
+def _thesis_evidence(mastery, correct, *, time_weight, confidence, difficulty) -> float:
+    """The rule used in the thesis study: a small fixed step, whatever the difficulty."""
+    if correct:
+        return mastery + 0.05 * time_weight * CONFIDENCE_CORRECT_MULTIPLIER.get(confidence, 1.0)
+    return mastery - 0.04 * CONFIDENCE_INCORRECT_MULTIPLIER.get(confidence, 1.0)
+
+
+def _calibrated_evidence(mastery, correct, *, time_weight, confidence, difficulty) -> float:
+    """Move mastery by how far the answer differs from the predicted chance (eq. 3.2).
+
+    Solving a hard question raises mastery a lot and solving an easy one barely does.
+    When answers match the prediction, mastery stays where it is. Confidence and
+    response time decide how much one answer counts, in both directions.
+    """
+    difficulty = difficulty or select_difficulty(mastery)
+    predicted = p_correct(mastery_to_theta(mastery), DIFFICULTY_B[difficulty])
+    multipliers = CONFIDENCE_CORRECT_MULTIPLIER if correct else CONFIDENCE_INCORRECT_MULTIPLIER
+    weight = time_weight * multipliers.get(confidence, 1.0)
+    return mastery + SURPRISE_FACTOR * weight * (float(correct) - predicted)
+
+
+MASTERY_RULES = {
+    "calibrated": _calibrated_evidence,
+    "thesis": _thesis_evidence,
+}
 
 
 def mastery_to_theta(mastery: float) -> float:
@@ -260,6 +294,8 @@ def process_answer(
     time_ms: int,
     time_context: str | None = None,
     confidence: str | None = None,
+    difficulty: int | None = None,
+    rule: str = DEFAULT_MASTERY_RULE,
 ) -> dict:
     current                       = state["topic_mastery"].get(topic, 0.5)
     normalized_confidence = normalize_confidence_level(confidence)
@@ -269,6 +305,8 @@ def process_answer(
         time_ms,
         time_context=time_context,
         confidence=normalized_confidence,
+        difficulty=difficulty,
+        rule=rule,
     )
 
     # Track that this topic has been updated through real practice

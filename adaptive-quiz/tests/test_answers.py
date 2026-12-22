@@ -128,6 +128,17 @@ def test_question_keeps_the_requested_topic_and_difficulty(providers):
     assert (question["topic"], question["difficulty"]) == ("Recursion", 2)
 
 
+@pytest.mark.parametrize("rule, expected", [("calibrated", 0.5793), ("thesis", 0.5075)])
+def test_submit_uses_the_configured_mastery_rule_and_the_question_difficulty(db, monkeypatch, rule, expected):
+    monkeypatch.setattr(routes, "MASTERY_RULE", rule)
+
+    async def run():
+        session_id = await new_session()
+        reply = await routes.submit(answer(session_id, difficulty=5))
+        assert reply.updated_mastery == pytest.approx(expected, abs=1e-4)
+    asyncio.run(run())
+
+
 def test_indexes_cover_the_frequent_lookups(db):
     asyncio.run(mongodb.ensure_indexes())
 

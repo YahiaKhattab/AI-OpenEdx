@@ -37,6 +37,12 @@ def test_start_is_refused_without_any_provider_key():
     assert "At least one provider key is required" in result.stderr
 
 
+def test_misspelled_mastery_rule_is_refused_at_start():
+    result = import_config(GROQ_API_KEY="fake", MASTERY_RULE="thesiss")
+    assert result.returncode != 0
+    assert "MASTERY_RULE" in result.stderr
+
+
 def test_defaults_contain_no_retired_models():
     used = {model for models in ai_engine.PROVIDER_MODELS.values() for model in models}
     used |= {m for models in ai_engine.GIT_CHALLENGE_SAFE_MODEL_PREFERENCES.values() for m in models}

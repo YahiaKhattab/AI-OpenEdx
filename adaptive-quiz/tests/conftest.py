@@ -18,6 +18,7 @@ FAKE_ENV = {
     "FIREWORKS_API_BASE": "https://fireworks.test/v1",
     "MISTRAL_API_BASE": "https://mistral.test/v1",
     # Empty means "use the defaults written in the code".
+    "MASTERY_RULE": "",
     "PROVIDER_ORDER": "",
     "GROQ_MODELS": "",
     "GEMINI_MODELS": "",
