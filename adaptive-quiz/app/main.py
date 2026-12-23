@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from app.routers import quiz, events, analytics
+from app.routers import quiz, question_bank, events, analytics
 from app.db.mongodb import connect_db, close_db
 from app.db.sqlite import init_sqlite
 import logging
@@ -33,6 +33,7 @@ async def shutdown():
     await close_db()
 
 app.include_router(quiz.router)
+app.include_router(question_bank.router)
 app.include_router(events.router)
 app.include_router(analytics.router)
 

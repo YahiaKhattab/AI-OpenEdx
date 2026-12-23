@@ -445,7 +445,21 @@ TOPIC_REASONS = {
 }
 # Word and number counts cannot tell an invented fact from an ordinary example ("also",
 # "available", "99%"). When these are the only complaints, the second model decides.
-REASONS_LEFT_TO_CHECK = {"unsupported_numeric_detail", "too_many_out_of_source_specifics"} | TOPIC_REASONS
+# The Git rules look for expected words in the right answer, so they can reject a correct one:
+# "edit the file, stage it and commit" for a merge conflict lacks the word "resolve". The second
+# model answers the question itself, without seeing the key.
+GIT_ANSWER_REASONS = {
+    "git_visibility_push_vs_pull_confusion",
+    "git_local_update_wrong_action",
+    "git_branch_isolation_wrong_action",
+    "git_merge_conflict_logic_failure",
+    "git_merge_conflict_wording_failure",
+    "git_remote_ahead_sync_failure",
+    "git_dual_correct_operational_options",
+}
+REASONS_LEFT_TO_CHECK = (
+    {"unsupported_numeric_detail", "too_many_out_of_source_specifics"} | TOPIC_REASONS | GIT_ANSWER_REASONS
+)
 # A question with these is correct but plainer than hoped. It waits, in case nothing better comes.
 STYLE_REASONS = {
     "plain_recall_high_difficulty",
@@ -453,6 +467,7 @@ STYLE_REASONS = {
     "slogan_recall_high_difficulty",
     "generic_benefit_stem_high_difficulty",
     "weak_distractors_high_difficulty",
+    "git_branching_stem_too_elaborate",
 }
 
 # No new model is tried after this, or sooner when a usable question is already waiting.
@@ -2103,7 +2118,12 @@ async def _call_model(
             attempt + 1,
         )
 
-        resp = await client.post(endpoint, headers=headers, json=payload)
+        # The client's own limit only covers silence. Some providers keep the line busy for minutes
+        # before the answer comes, so the whole request gets the same limit.
+        try:
+            resp = await asyncio.wait_for(client.post(endpoint, headers=headers, json=payload), client.timeout.read)
+        except asyncio.TimeoutError:
+            raise httpx.ReadTimeout(f"no complete answer within {client.timeout.read} seconds")
 
         try:
             data = resp.json()
@@ -5092,6 +5112,8 @@ async def _generate_question_once(
                 (reserve_candidate["provider"], reserve_candidate["model"]),
                 must_fit_topic=bool(TOPIC_REASONS & set(reserve_candidate["strict_reasons"])),
             )
+        if not problem and question.get("verified") is False and GIT_ANSWER_REASONS & set(reserve_candidate["strict_reasons"]):
+            problem = "doubtful answer that nobody could check"
         if problem:
             all_failures.append(f"[LLM] Last resort check failed problem={problem}")
             reserve_candidate = None
@@ -6010,7 +6032,7 @@ async def extract_content_metadata(sample_text: str) -> dict:
 
     all_failures = []
 
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=MODEL_TIMEOUT_SECONDS) as client:
         for provider_name in PROVIDER_ORDER:
             provider_cfg = PROVIDERS.get(provider_name)
             if not provider_cfg:

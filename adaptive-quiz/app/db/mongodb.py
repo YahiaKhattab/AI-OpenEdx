@@ -15,6 +15,7 @@ LOOKUP_INDEXES = {
     "student_session_history": [("session_id",), ("student_id", "course_id", "started_at")],
     "course_content": [("course_id", "active")],
     "question_bank": [("course_id", "topic", "difficulty", "lecture_key", "version"), ("course_id", "question_hash")],
+    "question_reports": [("question_id", "resolved")],
     "seen_questions": [("student_id", "course_id", "topic")],
 }
 

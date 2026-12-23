@@ -33,6 +33,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   var urlSubmit = runtime.handlerUrl(element, 'submit_answer');
   var urlSubmitRecovery = runtime.handlerUrl(element, 'submit_recovery_answer');
   var urlExplain = runtime.handlerUrl(element, 'explain_simpler');
+  var urlReport = runtime.handlerUrl(element, 'report_question');
   var urlStepByStep = runtime.handlerUrl(element, 'explain_step_by_step');
   var urlConceptBridge = runtime.handlerUrl(element, 'concept_bridge');
   var urlSimilar = runtime.handlerUrl(element, 'similar_question');
@@ -1269,6 +1270,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     renderLevelBeforeAnswer(q);
 
     $('#aq-feedback').classList.add('aq-hidden');
+    $('#aq-report').classList.add('aq-hidden');
     showMessage('#aq-question-error', '');
     hideNextStepPanel();
     hideTimeContextPrompt();
@@ -2004,7 +2006,33 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     renderLevelAfterAnswer(data);
     updateNextStep(data, selectedKey);
     renderAsk();
+    $('#aq-report').classList.remove('aq-hidden');
+    $('#aq-btn-report').classList.remove('aq-hidden');
+    $('#aq-report-status').textContent = '';
+    openReport(false);
     focusOn('#aq-feedback-label');
+  }
+
+  // ── Report a question ──────────────────────────────────────────────
+  function openReport(isOpen) {
+    $('#aq-btn-report').setAttribute('aria-expanded', String(isOpen));
+    $('#aq-report-reasons').classList.toggle('aq-hidden', !isOpen);
+  }
+
+  function sendReport(reason) {
+    var question = state.currentQuestion;
+    openReport(false);
+    $('#aq-btn-report').focus();
+    $('#aq-report-status').textContent = 'Sending…';
+    post(urlReport, { reason: reason }, 20000).then(function (reply) {
+      if (question !== state.currentQuestion) return;
+      $('#aq-report-status').textContent = reply
+        ? 'Reported. Your instructor will check it.'
+        : 'Your report could not be sent. Please try again.';
+      if (!reply) return;
+      if (document.activeElement === $('#aq-btn-report')) focusOn('#aq-report-status');
+      $('#aq-btn-report').classList.add('aq-hidden');
+    });
   }
 
   // Shows "+2%" next to the mastery bar, and why, straight after each answer.
@@ -3333,6 +3361,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     '#aq-confidence-low': function () { setConfidenceSelection('low'); },
     '#aq-confidence-medium': function () { setConfidenceSelection('medium'); },
     '#aq-confidence-high': function () { setConfidenceSelection('high'); },
+    '#aq-btn-report': function () { openReport($('#aq-report-reasons').classList.contains('aq-hidden')); },
     '#aq-diag-btn-check': sendDiagnosticAnswer,
     '#aq-btn-diag-start': finalizeDiagnosticSession,
     '#aq-btn-worked-example-continue': handleContinueFromWorkedExample,
@@ -3355,6 +3384,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   };
   Object.keys(clicks).forEach(function (sel) { $(sel).onclick = clicks[sel]; });
 
+  $('#aq-report-reasons').onclick = function (event) {
+    var button = event.target.closest('[data-aq-report]');
+    if (button) sendReport(button.getAttribute('data-aq-report'));
+  };
   $('#aq-course').onchange = changeCourse;
   $('#aq-find-text').oninput = renderLectures;
   $('#aq-content-list').onchange = changeLectures;

@@ -328,6 +328,16 @@
           </div>
         </div>
       </div>
+
+      <div class="aq-report aq-hidden" id="aq-report">
+        <button type="button" class="aq-text-btn" id="aq-btn-report" aria-expanded="false" aria-controls="aq-report-reasons">Report this question</button>
+        <div class="aq-report-reasons aq-hidden" id="aq-report-reasons" role="group" aria-label="What is wrong with this question?">
+          <button type="button" class="aq-choice" data-aq-report="wrong_answer">The marked answer is wrong</button>
+          <button type="button" class="aq-choice" data-aq-report="unclear">The question is unclear</button>
+          <button type="button" class="aq-choice" data-aq-report="not_in_lecture">It is not in the lecture</button>
+        </div>
+        <p class="aq-report-status" id="aq-report-status" role="status" tabindex="-1"></p>
+      </div>
     </div>
   </div>
 

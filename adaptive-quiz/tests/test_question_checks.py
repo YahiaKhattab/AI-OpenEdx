@@ -304,3 +304,42 @@ def test_plain_question_is_used_when_nothing_better_comes(hard, providers):
     assert reasons & ai_engine.STYLE_REASONS
     result = generate_hard()
     assert result["verified"] is True and result["accepted_via_last_resort"] is True
+
+
+STAGED = "Edit the file to the intended result, stage it, and commit the merge"
+
+
+def merge_question(key="A"):
+    return json.dumps({
+        "question": "Two developers edit the same line on different branches. When the second branch is merged, "
+                    "Git reports a conflict. What should the developer do next?",
+        "options": {"A": STAGED,
+                    "B": "Push the file with its conflict markers so that the remote resolves it",
+                    "C": "Delete the branch, because conflicting changes can never be combined",
+                    "D": "Run the same merge again until Git selects one of the versions itself"},
+        "correct_answer": key, "explanation": "A person decides which text is right, then stages and commits the file.",
+        "topic": "Merge Conflicts", "difficulty": 4})
+
+
+def generate_merge_question():
+    return asyncio.run(ai_engine.generate_question("Merge Conflicts", 4, GIT_LECTURE, course_id="CSEN603"))
+
+
+def test_the_second_ai_overrules_a_git_rule_that_expects_certain_words(checker, providers):
+    """The rule wants the word "resolve" in the right answer. Editing, staging and committing is the same thing."""
+    for name in ("first", "second", "third"):
+        providers.reply(f"{name}-model", content=merge_question())
+    checker.verdict = lambda prompt: checker.pick(prompt, STAGED, about_topic=True)
+    reasons = ai_engine.validate_question(json.loads(merge_question()), GIT_LECTURE, course_id="CSEN603")[1]
+    assert "git_merge_conflict_logic_failure" in reasons
+    assert generate_merge_question()["verified"] is True
+    assert len(providers.calls) == 1
+
+
+@pytest.mark.parametrize("no_checker", [False, True])
+def test_a_doubtful_git_answer_is_never_used_without_a_confirmation(checker, providers, no_checker):
+    for name in ("first", "second", "third"):
+        providers.reply(f"{name}-model", content=merge_question(key="C"))
+    checker.verdict = lambda prompt: ValueError("busy") if no_checker else checker.pick(prompt, STAGED, about_topic=True)
+    with pytest.raises(ValueError):
+        generate_merge_question()

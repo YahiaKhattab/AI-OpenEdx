@@ -1,0 +1,458 @@
+/* The instructor's page in Studio. Colours and buttons come from quiz.css and question.css.
+   Every #aq-root becomes #aq-studio when the page is loaded (see studio_view in quiz.py). */
+
+#aq-root.aqs {
+  max-width: 880px;
+  padding: 20px;
+}
+
+#aq-root.aqs .aq-small-btn {
+  min-height: 44px;
+}
+
+#aq-root .aqs-name {
+  font-size: 22px;
+}
+
+/* ── Tabs ── */
+#aq-root .aqs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0 20px;
+  border-bottom: 1px solid var(--aq-border);
+}
+
+#aq-root .aqs-tab {
+  min-height: 44px;
+  margin: 0 0 -1px;
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--aq-soft);
+  font: 500 16px/1.4 var(--aq-font);
+  text-shadow: none;
+  cursor: pointer;
+}
+
+#aq-root .aqs-tab:hover {
+  background: none;
+  color: var(--aq-primary);
+}
+
+#aq-root .aqs-tab[aria-selected="true"] {
+  border-bottom-color: var(--aq-primary);
+  color: var(--aq-primary);
+  font-weight: 600;
+}
+
+#aq-root .aqs-tab span:not(:empty) {
+  margin-left: 6px;
+  color: var(--aq-danger);
+  font-size: 14px;
+}
+
+#aq-root .aqs-unsaved {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  border-color: var(--aq-control);
+  background: var(--aq-panel);
+}
+
+/* ── Text around the lists ── */
+#aq-root .aqs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+#aq-root .aqs-about {
+  flex: 1 1 260px;
+  color: var(--aq-soft);
+}
+
+#aq-root .aqs-status {
+  min-height: 21px;
+  margin: 12px 0 8px;
+  color: var(--aq-soft);
+  font-size: 14px;
+}
+
+#aq-root .aqs-hint {
+  color: var(--aq-text-muted);
+  font-size: 14px;
+}
+
+#aq-root .aqs-strong {
+  color: var(--aq-danger);
+  font-weight: 500;
+}
+
+#aq-root .aqs-note {
+  margin-bottom: 20px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--aq-panel);
+}
+
+/* ── Lists: lectures and questions ── */
+#aq-root .aqs-list:not(:empty) {
+  border: 1px solid var(--aq-control);
+  border-radius: 10px;
+}
+
+#aq-root #aqs-lectures-list {
+  max-height: 480px;
+  overflow-y: auto;
+}
+
+#aq-root .aqs-item + .aqs-item,
+#aq-root .aqs-empty + .aqs-item {
+  border-top: 1px solid var(--aq-border);
+}
+
+#aq-root .aqs-empty {
+  padding: 28px 20px;
+  color: var(--aq-soft);
+  text-align: center;
+}
+
+#aq-root .aqs-empty .aq-second-btn {
+  margin-top: 12px;
+}
+
+#aq-root .aqs-lecture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 6px 6px 16px;
+}
+
+#aq-root .aqs-item-text {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#aq-root .aqs-item-text strong {
+  display: block;
+  line-height: 1.35;
+}
+
+#aq-root .aqs-item-meta {
+  color: var(--aq-text-muted);
+  font-size: 14px;
+}
+
+#aq-root .aqs-tag {
+  color: var(--aq-text);
+  font-weight: 600;
+}
+
+#aq-root .aqs-tag-warn {
+  color: var(--aq-danger);
+}
+
+#aq-root .aqs-question-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 56px;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  box-shadow: none;
+  color: var(--aq-text);
+  font: 400 16px/1.4 var(--aq-font);
+  text-align: left;
+  text-shadow: none;
+  white-space: normal;
+  cursor: pointer;
+}
+
+#aq-root .aqs-question-head:hover {
+  background: var(--aq-panel);
+}
+
+#aq-root .aqs-question-head:focus-visible {
+  outline-offset: -3px;
+}
+
+#aq-root .aqs-question-head .aqs-item-text strong {
+  display: -webkit-box;
+  overflow: hidden;
+  font-weight: 500;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+#aq-root .aqs-question-head[aria-expanded="true"] .aqs-item-text strong {
+  display: block;
+  font-weight: 600;
+}
+
+#aq-root .aqs-arrow {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: solid var(--aq-text-muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+#aq-root [aria-expanded="true"] .aqs-arrow {
+  transform: rotate(-135deg);
+}
+
+#aq-root .aqs-question-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 16px 18px;
+}
+
+#aq-root .aqs-answers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#aq-root .aqs-answers li {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+#aq-root .aqs-answers b {
+  flex: none;
+  width: 14px;
+  font-weight: 600;
+}
+
+#aq-root .aqs-answers span {
+  flex: 1;
+  min-width: 0;
+}
+
+#aq-root .aqs-answers em {
+  flex: none;
+  color: var(--aq-success);
+  font-size: 14px;
+  font-style: normal;
+  font-weight: 600;
+}
+
+#aq-root .aqs-answers .is-right {
+  background: var(--aq-success-bg);
+}
+
+#aq-root .aqs-reports {
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--aq-danger-bg);
+}
+
+/* ── Forms ── */
+#aq-root .aqs-fields,
+#aq-root .aqs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+
+#aq-root .aqs-filters {
+  margin-top: 16px;
+}
+
+#aq-root .aqs-filters .aqs-field {
+  flex: 1 1 200px;
+  margin-bottom: 12px;
+}
+
+#aq-root .aqs-field {
+  box-sizing: border-box;
+  min-width: 0;
+  margin-bottom: 20px;
+}
+
+#aq-root .aqs-question-body .aqs-field {
+  margin-bottom: 0;
+}
+
+#aq-root .aqs-wide {
+  flex: 3 1 60%;
+}
+
+#aq-root .aqs-narrow {
+  flex: 1 1 120px;
+}
+
+#aq-root .aqs-field > label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+
+#aq-root.aqs :is(input:not([type="radio"], [type="checkbox"], [type="file"]), select, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--aq-control);
+  border-radius: 8px;
+  background-color: var(--aq-surface);
+  background-image: none;
+  box-shadow: none;
+  color: var(--aq-text);
+  font: 400 16px/1.45 var(--aq-font);
+}
+
+#aq-root.aqs select {
+  appearance: auto;
+}
+
+#aq-root.aqs textarea[rows] {
+  height: auto;
+  min-height: 88px;
+  resize: vertical;
+}
+
+#aq-root.aqs :is(input, textarea)[aria-invalid="true"] {
+  border-color: var(--aq-danger);
+  box-shadow: 0 0 0 1px var(--aq-danger);
+}
+
+#aq-root.aqs :is(textarea, input[type="file"]):focus-visible {
+  outline: 3px solid var(--aq-primary);
+  outline-offset: 2px;
+}
+
+#aq-root .aqs-segment {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+  margin-bottom: 12px;
+}
+
+#aq-root :is(.aqs-radio, .aqs-check) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+#aq-root.aqs :is(input[type="radio"], input[type="checkbox"]) {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--aq-primary);
+}
+
+#aq-root .aqs-check {
+  margin-bottom: 20px;
+}
+
+/* Browsers accept a dropped file on this field, so the field is simply big. */
+#aq-root.aqs input[type="file"] {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 24px 20px;
+  border: 2px dashed var(--aq-control);
+  border-radius: 12px;
+  font: 400 16px/1.45 var(--aq-font);
+  cursor: pointer;
+}
+
+#aq-root .aqs-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+#aq-root .aqs-topics:empty {
+  display: none;
+}
+
+#aq-root .aqs-topics li {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  margin: 0;
+  padding-left: 14px;
+  border-radius: 10px;
+  background: var(--aq-selected);
+  overflow-wrap: anywhere;
+}
+
+#aq-root .aqs-add {
+  display: flex;
+  gap: 8px;
+  max-width: 460px;
+  margin-top: 8px;
+}
+
+#aq-root .aqs-add .aq-small-btn {
+  flex: none;
+}
+
+#aq-root .aqs-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+#aq-root .aqs-option label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-weight: 600;
+}
+
+#aq-root .aqs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+#aq-root form .aq-side-error {
+  margin-bottom: 16px;
+}
+
+#aq-root .aqs-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+#aq-root #aqs-settings {
+  max-width: 520px;
+}

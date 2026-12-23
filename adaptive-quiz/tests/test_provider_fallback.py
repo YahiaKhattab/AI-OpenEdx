@@ -2,9 +2,11 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 
 from app.services import ai_engine
+from tests.conftest import REAL_ASYNC_CLIENT
 
 SOURCE = "A recursive function calls itself. A base case is the condition that stops the recursion. " * 10
 QUESTION = json.dumps({
@@ -104,3 +106,21 @@ def test_slow_failures_still_respect_the_attempt_limit(providers):
     with pytest.raises(ValueError):
         asyncio.run(generate(max_provider_model_attempts=1))
     assert providers.calls == ["first-model"]
+
+
+def test_a_provider_that_never_finishes_its_answer_is_left_behind(providers, monkeypatch):
+    """OpenRouter once answered "200 OK" and sent the text minutes later, while a student waited."""
+    providers.reply("second-model", content=QUESTION)
+
+    async def handle(request):
+        if json.loads(request.content)["model"] == "first-model":
+            providers.calls.append("first-model")
+            await asyncio.sleep(30)
+        return providers.handle(request)
+    monkeypatch.setattr(ai_engine.httpx, "AsyncClient",
+                        lambda **kwargs: REAL_ASYNC_CLIENT(**{**kwargs, "transport": httpx.MockTransport(handle)}))
+    monkeypatch.setattr(ai_engine, "MODEL_TIMEOUT_SECONDS", 0.2)
+
+    question, _ = asyncio.run(asyncio.wait_for(generate(), 5))
+    assert question["correct_answer"] in question["options"]
+    assert set(providers.calls) == {"first-model", "second-model"}

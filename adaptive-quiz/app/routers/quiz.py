@@ -4762,13 +4762,16 @@ async def parse_content(data: dict):
             detail="Not enough text content to work with. The PDF may be image-only or the pasted text is too short."
         )
 
+    # The text is the part that matters. Without an AI, the instructor types the title and topics.
     try:
-        metadata = await extract_content_metadata(sample_text)
-    except ValueError as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        metadata = await asyncio.wait_for(extract_content_metadata(sample_text), REPLY_WITHIN_SECONDS)
+    except (ValueError, asyncio.TimeoutError) as e:
+        logger.warning("[CONTENT] No AI suggestions for the lecture: %s", e or "too slow")
+        metadata = {}
 
     return {
         "success": True,
+        "ai_failed": not metadata,
         "extracted": {
             "course_name": metadata.get("course_name", ""),
             "suggested_title": metadata.get("suggested_title", ""),

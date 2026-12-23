@@ -5,11 +5,12 @@ XBlock fields store only rendering/session state (never adaptive state).
 All mastery, IRT, and difficulty live in MongoDB via the FastAPI backend.
 """
 
+import functools
 import json
 import logging
 import requests
 from importlib.resources import files
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from xblock.core import XBlock
@@ -29,6 +30,7 @@ DEFAULT_BACKEND_URL = "http://host.docker.internal:8100"
 # with the question, or with "still preparing", and then the page asks again.
 QUESTION_GENERATE_TIMEOUT = 50
 DIAGNOSTIC_GENERATE_TIMEOUT = 50
+PARSE_TIMEOUT = 50
 STILL_PREPARING = {"success": False, "still_preparing": True}
 SIMILAR_QUESTION_TIMEOUT = 120
 SESSION_START_TIMEOUT = 60
@@ -44,8 +46,23 @@ LEARNER_SETTINGS = {
     "appearance": ("auto", "light", "dark"),
 }
 ANSWER_FIRST = {"success": False, "error": "Please answer the question first."}
+# Open edX's name for "this person is staff in this course".
+USER_IS_STAFF = "edx-platform.user_is_staff"
 
 
+def author_only(handler):
+    """Refuse people who may not edit the course. Every handler has an address that anyone can call."""
+    @functools.wraps(handler)
+    def guarded(self, data, suffix=""):
+        if not self._may_author():
+            log.warning("Refused author action %s", handler.__name__)
+            return {"success": False, "error": "Only course staff can do this."}
+        return handler(self, data, suffix)
+    return guarded
+
+
+@XBlock.wants("user")
+@XBlock.wants("studio_user_permissions")
 class AdaptiveQuizXBlock(XBlock):
     """
     AI-Powered Adaptive Quiz XBlock.
@@ -180,8 +197,11 @@ help="Default fallback course identifier used if no learner-selected course is a
             detail = f"Quiz backend returned status {resp.status_code}."
             try:
                 error_payload = resp.json()
+                detail = error_payload.get("detail")
+                if isinstance(detail, list):  # FastAPI's list of invalid fields
+                    detail = str(detail[0].get("msg", "")).removeprefix("Value error, ")
                 detail = (
-                    error_payload.get("detail")
+                    detail
                     or error_payload.get("error")
                     or error_payload.get("message")
                     or detail
@@ -234,6 +254,15 @@ help="Default fallback course identifier used if no learner-selected course is a
         self.current_result_json = json.dumps(result)
         return result
 
+    def _may_author(self):
+        """True for course staff. Studio and the LMS each have their own way to tell."""
+        studio = self.runtime.service(self, "studio_user_permissions")
+        if studio:
+            return bool(studio.can_write(self.scope_ids.usage_id.context_key))
+        users = self.runtime.service(self, "user")
+        user = users.get_current_user() if users else None
+        return bool(user and user.opt_attrs.get(USER_IS_STAFF))
+
     def _active_course_id(self):
         """Use the learner-selected course if available, otherwise fall back to Studio default."""
         return self.selected_course_id or self.course_id
@@ -282,1222 +311,19 @@ help="Default fallback course identifier used if no learner-selected course is a
     # ------------------------------------------------------------------ #
 
     def studio_view(self, context=None):
-        save_url = self.runtime.handler_url(self, "studio_submit")
-        parse_url = self.runtime.handler_url(self, "parse_pdf")
-        save_content_url = self.runtime.handler_url(self, "save_content_item")
-        update_content_url = self.runtime.handler_url(self, "update_content_item")
-        toggle_content_url = self.runtime.handler_url(self, "toggle_content_item")
-        get_content_item_url = self.runtime.handler_url(self, "get_content_item_studio")
-        list_content_url = self.runtime.handler_url(self, "list_content_studio")
-
-        html = f"""
-    <div class="aqs-root">
-    <style>
-    .aqs-root {{
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    max-width: 760px;
-    color: #111827;
-    font-size: 14px;
-    line-height: 1.5;
-    }}
-
-    .aqs-tabs {{
-    display: flex;
-    border-bottom: 2px solid #E5E7EB;
-    margin-bottom: 24px;
-    gap: 2px;
-    }}
-
-    .aqs-tab {{
-    padding: 10px 20px;
-    border: none;
-    background: none;
-    font-size: .875rem;
-    font-weight: 700;
-    color: #6B7280;
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -2px;
-    transition: color .15s, border-color .15s;
-    }}
-
-    .aqs-tab:hover {{
-    color: #374151;
-    }}
-
-    .aqs-tab.active {{
-    color: #2B4EDE;
-    border-bottom-color: #2B4EDE;
-    }}
-
-    .aqs-field {{
-    margin-bottom: 18px;
-    }}
-
-    .aqs-label {{
-    display: block;
-    font-size: .75rem;
-    font-weight: 700;
-    letter-spacing: .05em;
-    text-transform: uppercase;
-    color: #6B7280;
-    margin-bottom: 6px;
-    }}
-
-    .aqs-label-hint {{
-    font-weight: 400;
-    text-transform: none;
-    letter-spacing: 0;
-    color: #9CA3AF;
-    font-size: .72rem;
-    }}
-
-    .aqs-input,
-    .aqs-textarea,
-    .aqs-select {{
-    display: block;
-    width: 100%;
-    box-sizing: border-box;
-    padding: 10px 12px;
-    border: 1.5px solid #E5E7EB;
-    border-radius: 10px;
-    font-size: .9rem;
-    font-family: inherit;
-    color: #111827;
-    background: #fff;
-    outline: none;
-    transition: border-color .15s, box-shadow .15s;
-    }}
-
-    .aqs-input:focus,
-    .aqs-textarea:focus,
-    .aqs-select:focus {{
-    border-color: #2B4EDE;
-    box-shadow: 0 0 0 3px rgba(43,78,222,.10);
-    }}
-
-    .aqs-textarea {{
-    resize: vertical;
-    line-height: 1.6;
-    }}
-
-    .aqs-textarea[readonly] {{
-    background: #F9FAFB;
-    color: #6B7280;
-    }}
-
-    .aqs-hint {{
-    display: block;
-    margin-top: 5px;
-    font-size: .78rem;
-    color: #9CA3AF;
-    }}
-
-    .aqs-grid-2 {{
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
-    }}
-
-    .aqs-col-full {{
-    grid-column: 1 / -1;
-    }}
-
-    .aqs-btn-primary {{
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 22px;
-    background: #2B4EDE;
-    color: #fff;
-    border: none;
-    border-radius: 10px;
-    font-size: .9rem;
-    font-weight: 700;
-    font-family: inherit;
-    cursor: pointer;
-    transition: background .15s, transform .1s, box-shadow .15s;
-    box-shadow: 0 2px 10px rgba(43,78,222,.22);
-    }}
-
-    .aqs-btn-primary:hover {{
-    background: #1A3AB8;
-    transform: translateY(-1px);
-    box-shadow: 0 4px 14px rgba(43,78,222,.30);
-    }}
-
-    .aqs-btn-primary:disabled {{
-    background: #9CA3AF;
-    cursor: not-allowed;
-    transform: none;
-    box-shadow: none;
-    }}
-
-    .aqs-toggle {{
-    display: inline-flex;
-    background: #F3F4F6;
-    border-radius: 999px;
-    padding: 3px;
-    gap: 2px;
-    margin-bottom: 16px;
-    }}
-
-    .aqs-toggle-btn {{
-    padding: 7px 18px;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    font-size: .83rem;
-    font-weight: 700;
-    color: #6B7280;
-    cursor: pointer;
-    transition: background .15s, color .15s, box-shadow .15s;
-    }}
-
-    .aqs-toggle-btn.active {{
-    background: #fff;
-    color: #2B4EDE;
-    box-shadow: 0 1px 4px rgba(0,0,0,.12);
-    }}
-
-    .aqs-drop-zone {{
-    border: 2px dashed #CBD5E1;
-    border-radius: 14px;
-    padding: 32px 20px;
-    text-align: center;
-    cursor: pointer;
-    background: #F8FAFC;
-    transition: border-color .15s, background .15s;
-    margin-bottom: 14px;
-    user-select: none;
-    }}
-
-    .aqs-drop-zone:hover,
-    .aqs-drop-zone.drag-over {{
-    border-color: #2B4EDE;
-    background: #EEF2FF;
-    }}
-
-    .aqs-drop-zone.has-file {{
-    border-color: #059669;
-    background: #ECFDF5;
-    border-style: solid;
-    }}
-
-    .aqs-drop-icon {{
-    font-size: 2rem;
-    margin-bottom: 8px;
-    }}
-
-    .aqs-drop-title {{
-    font-size: .92rem;
-    font-weight: 700;
-    color: #374151;
-    margin-bottom: 3px;
-    }}
-
-    .aqs-drop-sub {{
-    font-size: .78rem;
-    color: #9CA3AF;
-    }}
-
-    .aqs-topics-editor {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-    padding: 9px 10px;
-    border: 1.5px solid #E5E7EB;
-    border-radius: 10px;
-    background: #fff;
-    min-height: 46px;
-    cursor: text;
-    transition: border-color .15s, box-shadow .15s;
-    }}
-
-    .aqs-topics-editor:focus-within {{
-    border-color: #2B4EDE;
-    box-shadow: 0 0 0 3px rgba(43,78,222,.10);
-    }}
-
-    .aqs-topic-tag {{
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    background: #EEF2FF;
-    color: #2B4EDE;
-    border: 1px solid rgba(43,78,222,.18);
-    border-radius: 999px;
-    padding: 3px 10px 3px 12px;
-    font-size: .78rem;
-    font-weight: 700;
-    white-space: nowrap;
-    }}
-
-    .aqs-topic-remove {{
-    background: none;
-    border: none;
-    cursor: pointer;
-    color: #93C5FD;
-    font-size: .9rem;
-    line-height: 1;
-    padding: 0;
-    }}
-
-    .aqs-topic-remove:hover {{
-    color: #DC2626;
-    }}
-
-    .aqs-topic-input {{
-    border: none;
-    outline: none;
-    font-size: .85rem;
-    font-family: inherit;
-    color: #374151;
-    flex: 1;
-    min-width: 150px;
-    padding: 2px 4px;
-    background: transparent;
-    }}
-
-    .aqs-divider {{
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin: 28px 0 20px;
-    color: #9CA3AF;
-    font-size: .72rem;
-    font-weight: 700;
-    letter-spacing: .06em;
-    text-transform: uppercase;
-    }}
-
-    .aqs-divider::before,
-    .aqs-divider::after {{
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: #E5E7EB;
-    }}
-
-    .aqs-content-item {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border: 1px solid #E5E7EB;
-    border-radius: 10px;
-    margin-bottom: 8px;
-    background: #fff;
-    }}
-
-    .aqs-content-item-title {{
-    font-size: .9rem;
-    font-weight: 700;
-    color: #111827;
-    }}
-
-    .aqs-content-item-meta {{
-    font-size: .76rem;
-    color: #6B7280;
-    margin-top: 2px;
-    }}
-
-    .aqs-type-badge {{
-    display: inline-flex;
-    align-items: center;
-    padding: 3px 10px;
-    border-radius: 999px;
-    font-size: .7rem;
-    font-weight: 700;
-    white-space: nowrap;
-    }}
-
-    .aqs-type-lecture {{
-    background: #EEF2FF;
-    color: #2B4EDE;
-    }}
-
-    .aqs-status-success {{
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 14px;
-    border-radius: 10px;
-    background: #ECFDF5;
-    color: #065F46;
-    font-size: .875rem;
-    font-weight: 600;
-    margin-top: 12px;
-    border: 1px solid #A7F3D0;
-    }}
-
-    .aqs-status-error {{
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 14px;
-    border-radius: 10px;
-    background: #FEF2F2;
-    color: #991B1B;
-    font-size: .875rem;
-    font-weight: 600;
-    margin-top: 12px;
-    border: 1px solid #FECACA;
-    }}
-
-    .aqs-loading-inline {{
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: .875rem;
-    color: #6B7280;
-    font-weight: 500;
-    margin-top: 12px;
-    }}
-
-    .aqs-spinner {{
-    display: inline-block;
-    width: 14px;
-    height: 14px;
-    border: 2px solid #E5E7EB;
-    border-top-color: #2B4EDE;
-    border-radius: 50%;
-    animation: aqs-spin .7s linear infinite;
-    flex-shrink: 0;
-    }}
-
-    @keyframes aqs-spin {{
-    to {{ transform: rotate(360deg); }}
-    }}
-
-    .aqs-empty {{
-    font-size: .875rem;
-    color: #9CA3AF;
-    padding: 12px 0;
-    }}
-
-    .aqs-char-count {{
-    font-size: .75rem;
-    color: #9CA3AF;
-    text-align: right;
-    margin-top: 4px;
-    }}
-    
-    .aqs-btn-secondary {{
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 18px;
-    background: #fff;
-    color: #374151;
-    border: 1.5px solid #D1D5DB;
-    border-radius: 10px;
-    font-size: .9rem;
-    font-weight: 700;
-    font-family: inherit;
-    cursor: pointer;
-    transition: border-color .15s, color .15s, background .15s;
-    }}
-
-    .aqs-btn-secondary:hover {{
-    border-color: #9CA3AF;
-    background: #F9FAFB;
-    }}
-
-    .aqs-actions {{
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    }}
-
-    .aqs-status-chip {{
-    display: inline-flex;
-    align-items: center;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: .72rem;
-    font-weight: 700;
-    white-space: nowrap;
-    }}
-
-    .aqs-status-active {{
-    background: #ECFDF5;
-    color: #065F46;
-    border: 1px solid #A7F3D0;
-    }}
-
-    .aqs-status-inactive {{
-    background: #FEF2F2;
-    color: #991B1B;
-    border: 1px solid #FECACA;
-    }}
-
-    @media (max-width: 640px) {{
-    .aqs-grid-2 {{
-        grid-template-columns: 1fr;
-    }}
-    }}
-    </style>
-
-    <div class="aqs-tabs">
-    <button class="aqs-tab active" id="aqs-tab-settings" onclick="aqsTab('settings')">⚙️ Settings</button>
-    <button class="aqs-tab" id="aqs-tab-content" onclick="aqsTab('content')">📚 Content Manager</button>
-    </div>
-
-    <div id="aqs-panel-settings">
-    <form id="aqs-settings-form">
-        <div class="aqs-field">
-        <label class="aqs-label">Display Name</label>
-        <input type="text" name="display_name" class="aqs-input" value="{self.display_name}">
-        </div>
-
-        <div class="aqs-field">
-        <label class="aqs-label">Default Course ID</label>
-        <input type="text" name="course_id" class="aqs-input" value="{self.course_id}">
-        <span class="aqs-hint">Fallback course if no learner-selected course is active.</span>
-        </div>
-
-        <div class="aqs-field">
-        <label class="aqs-label">Backend URL</label>
-        <input type="text" name="backend_url" class="aqs-input" value="{self.backend_url}">
-        <span class="aqs-hint">Example: http://host.docker.internal:8100</span>
-        </div>
-
-        <div class="aqs-field">
-        <label class="aqs-label">Questions Per Session</label>
-        <input type="number" name="max_questions" class="aqs-input" value="{self.max_questions}" min="1" max="50" style="max-width:110px">
-        </div>
-
-        <button type="submit" class="aqs-btn-primary">Save Settings</button>
-        <div id="aqs-settings-status"></div>
-    </form>
-    </div>
-
-    <div id="aqs-panel-content" style="display:none">
-    <div class="aqs-toggle">
-        <button class="aqs-toggle-btn active" id="aqs-toggle-pdf" onclick="aqsInputMode('pdf')">📄 Upload PDF</button>
-        <button class="aqs-toggle-btn" id="aqs-toggle-text" onclick="aqsInputMode('text')">✏️ Paste Text</button>
-    </div>
-
-    <div id="aqs-pdf-section">
-        <div class="aqs-drop-zone" id="aqs-drop-zone">
-        <input type="file" id="aqs-file-input" accept=".pdf" style="display:none">
-        <div class="aqs-drop-icon" id="aqs-drop-icon">📄</div>
-        <div class="aqs-drop-title" id="aqs-drop-title">Drop a lecture PDF here, or click to browse</div>
-        <div class="aqs-drop-sub" id="aqs-drop-sub">Lecture slides or notes only for this phase</div>
-        </div>
-    </div>
-
-    <div id="aqs-text-section" style="display:none">
-        <textarea id="aqs-raw-text" class="aqs-textarea" rows="11" placeholder="Paste lecture text here..."></textarea>
-        <div class="aqs-char-count" id="aqs-char-count">0 characters</div>
-    </div>
-
-    <div style="margin-top:14px">
-        <button class="aqs-btn-primary" id="aqs-btn-parse" onclick="aqsParse()">✨ Parse with AI</button>
-    </div>
-    <div id="aqs-parse-status"></div>
-
-    <div id="aqs-extracted-section" style="display:none">
-        <div class="aqs-divider"><span>Review and Edit Extracted Lecture</span></div>
-        <div class="aqs-hint" style="margin:-4px 0 14px;">Review the course name, lecture title, week, and topics before saving.</div>
-
-        <div class="aqs-grid-2">
-        <div class="aqs-col-full aqs-field">
-            <label class="aqs-label">Lecture Title</label>
-            <input type="text" id="aqs-ext-title" class="aqs-input" placeholder="e.g. Relational Schema Mapping">
-            <span class="aqs-hint">You can edit the parsed title before saving.</span>
-        </div>
-
-        <div class="aqs-field">
-            <label class="aqs-label">Week</label>
-            <input type="number" id="aqs-ext-week" class="aqs-input" min="1" max="52" value="1">
-            <span class="aqs-hint">Adjust this if the parser guessed the lecture week incorrectly.</span>
-        </div>
-
-        <div class="aqs-field">
-            <label class="aqs-label">Content Type</label>
-            <div style="padding:9px 12px; background:#EEF2FF; border:1.5px solid #C7D2FE; border-radius:10px; font-size:.9rem; font-weight:700; color:#2B4EDE; display:inline-block;">
-            📖 Lecture
-            </div>
-        </div>
-
-        <div class="aqs-col-full aqs-field">
-            <label class="aqs-label">Course ID</label>
-            <input type="text" id="aqs-ext-course-id" class="aqs-input" value="{self.course_id}">
-        </div>
-
-        <div class="aqs-col-full aqs-field">
-            <label class="aqs-label">Course Name <span class="aqs-label-hint">— required</span></label>
-            <input type="text" id="aqs-ext-course-name" class="aqs-input" placeholder="e.g. Database Systems">
-            <span class="aqs-hint">Required for new saves and updates. Review the parsed value before saving.</span>
-        </div>
-        </div>
-
-        <div class="aqs-field">
-        <label class="aqs-label">Topics <span class="aqs-label-hint">— press Enter to add · keep them broad</span></label>
-        <div class="aqs-topics-editor" id="aqs-topics-editor" onclick="document.getElementById('aqs-topic-input').focus()">
-            <input type="text" id="aqs-topic-input" class="aqs-topic-input" placeholder="Type a topic and press Enter…">
-        </div>
-        </div>
-
-        <div class="aqs-field">
-        <label class="aqs-label">Source Text <span class="aqs-label-hint">— quiz questions will be generated from this</span></label>
-        <textarea id="aqs-ext-source" class="aqs-textarea" rows="10" placeholder="Extracted lecture text will appear here..."></textarea>
-        <div class="aqs-char-count" id="aqs-source-char-count">0 characters</div>
-        </div>
-
-        <div class="aqs-field">
-        <label class="aqs-label">AI Summary <span class="aqs-label-hint">— reference only</span></label>
-        <textarea id="aqs-ext-summary" class="aqs-textarea" rows="3" readonly></textarea>
-        </div>
-
-        <div class="aqs-field" id="aqs-reassessment-field" style="display:none;">
-        <label class="aqs-label" for="aqs-require-reassessment">Assessment Recheck</label>
-        <label style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border:1px solid #D7DEEA; border-radius:12px; background:#F8FAFC; cursor:pointer;">
-            <input type="checkbox" id="aqs-require-reassessment" style="margin-top:2px;">
-            <span>
-                <strong style="display:block; color:#183153;">Require students to redo assessment for this lecture</strong>
-                <span class="aqs-hint" style="display:block; margin-top:4px;">Enable this only when the lecture content changed enough to affect student understanding.</span>
-            </span>
-        </label>
-        </div>
-
-        <div style="display:flex; gap:10px; flex-wrap:wrap;">
-  <button class="aqs-btn-primary" id="aqs-btn-save" onclick="aqsSaveContent()">💾 Save Lecture</button>
-  <button type="button" class="aqs-btn-secondary" id="aqs-btn-cancel-edit" onclick="aqsCancelEdit()" style="display:none;">Cancel Edit</button>
-</div>
-<div id="aqs-save-status"></div>
-    </div>
-
-    <div id="aqs-existing-section">
-        <div class="aqs-divider"><span>Saved Lectures</span></div>
-        <div id="aqs-existing-list"><p class="aqs-empty">Loading…</p></div>
-    </div>
-    </div>
-
-    <script>
-    (function() {{
-
-    var SAVE_URL = "{save_url}";
-    var PARSE_URL = "{parse_url}";
-    var SAVE_CONTENT_URL = "{save_content_url}";
-    var UPDATE_CONTENT_URL = "{update_content_url}";
-    var TOGGLE_CONTENT_URL = "{toggle_content_url}";
-    var GET_CONTENT_ITEM_URL = "{get_content_item_url}";
-    var LIST_CONTENT_URL = "{list_content_url}";
-
-    var currentTopics = [];
-    var currentMode = "pdf";
-    var selectedFile = null;
-    var editingContentId = null;
-    var editingContentActive = true;
-    var isSaveInFlight = false;
-    var editorBaselineState = null;
-
-    function aqsEmptyEditorState() {{
-        return {{
-            mode: "create",
-            title: "",
-            week: 1,
-            courseId: String(document.getElementById("aqs-ext-course-id").value || "{self.course_id}").trim(),
-            courseName: "",
-            topics: [],
-            sourceText: "",
-            active: true,
-            reassessment: false
-        }};
-    }}
-
-    function aqsNormalizeTopics(topics) {{
-        var cleaned = [];
-        var seen = {{}};
-        (Array.isArray(topics) ? topics : []).forEach(function(topic) {{
-            var normalized = String(topic || "").trim();
-            if (!normalized || seen[normalized]) return;
-            seen[normalized] = true;
-            cleaned.push(normalized);
-        }});
-        return cleaned;
-    }}
-
-    function aqsGetEditorState() {{
-        return {{
-            mode: editingContentId ? "edit" : "create",
-            title: String(document.getElementById("aqs-ext-title").value || "").trim(),
-            week: parseInt(document.getElementById("aqs-ext-week").value || "1", 10) || 1,
-            courseId: String(document.getElementById("aqs-ext-course-id").value || "").trim(),
-            courseName: String(document.getElementById("aqs-ext-course-name").value || "").trim(),
-            topics: aqsNormalizeTopics(currentTopics),
-            sourceText: String(document.getElementById("aqs-ext-source").value || "").trim(),
-            active: editingContentActive !== false,
-            reassessment: !!document.getElementById("aqs-require-reassessment").checked
-        }};
-    }}
-
-    function aqsSetEditorBaseline(state) {{
-        editorBaselineState = JSON.stringify(state || aqsEmptyEditorState());
-    }}
-
-    function aqsIsEditorDirty() {{
-        var section = document.getElementById("aqs-extracted-section");
-        if (!section || section.style.display === "none" || isSaveInFlight) return false;
-        return JSON.stringify(aqsGetEditorState()) !== (editorBaselineState || JSON.stringify(aqsEmptyEditorState()));
-    }}
-
-    function aqsConfirmDiscardChanges() {{
-        if (!aqsIsEditorDirty()) return true;
-        return window.confirm("You have unsaved lecture changes. Discard them?");
-    }}
-
-    function aqsRenderReassessmentField() {{
-        var field = document.getElementById("aqs-reassessment-field");
-        if (!field) return;
-        field.style.display = editingContentId ? "" : "none";
-    }}
-
-    window.aqsTab = function(name) {{
-        var currentContentVisible = document.getElementById("aqs-panel-content").style.display !== "none";
-        if (currentContentVisible && name !== "content" && !aqsConfirmDiscardChanges()) {{
-        return;
-        }}
-        ["settings", "content"].forEach(function(t) {{
-        document.getElementById("aqs-tab-" + t).classList.toggle("active", t === name);
-        document.getElementById("aqs-panel-" + t).style.display = t === name ? "" : "none";
-        }});
-        if (name === "content") aqsLoadExisting();
-    }};
-
-    window.aqsInputMode = function(mode) {{
-        currentMode = mode;
-        document.getElementById("aqs-toggle-pdf").classList.toggle("active", mode === "pdf");
-        document.getElementById("aqs-toggle-text").classList.toggle("active", mode === "text");
-        document.getElementById("aqs-pdf-section").style.display = mode === "pdf" ? "" : "none";
-        document.getElementById("aqs-text-section").style.display = mode === "text" ? "" : "none";
-    }};
-
-    var dropZone = document.getElementById("aqs-drop-zone");
-    var fileInput = document.getElementById("aqs-file-input");
-
-    dropZone.addEventListener("click", function() {{
-        fileInput.click();
-    }});
-
-    dropZone.addEventListener("dragover", function(e) {{
-        e.preventDefault();
-        dropZone.classList.add("drag-over");
-    }});
-
-    dropZone.addEventListener("dragleave", function() {{
-        dropZone.classList.remove("drag-over");
-    }});
-
-    dropZone.addEventListener("drop", function(e) {{
-        e.preventDefault();
-        dropZone.classList.remove("drag-over");
-        var files = e.dataTransfer.files;
-        if (files.length > 0 && files[0].type === "application/pdf") {{
-        aqsSetFile(files[0]);
-        }} else {{
-        aqsStatus("aqs-parse-status", "error", "Please drop a valid PDF file.");
-        }}
-    }});
-
-    fileInput.addEventListener("change", function() {{
-        if (fileInput.files.length > 0) aqsSetFile(fileInput.files[0]);
-    }});
-
-    function aqsSetFile(file) {{
-        selectedFile = file;
-        dropZone.classList.add("has-file");
-        document.getElementById("aqs-drop-icon").textContent = "✅";
-        document.getElementById("aqs-drop-title").textContent = file.name;
-        document.getElementById("aqs-drop-sub").textContent = Math.round(file.size / 1024) + " KB — ready to parse";
-        aqsStatus("aqs-parse-status", "", "");
-    }}
-
-    var rawTextArea = document.getElementById("aqs-raw-text");
-    if (rawTextArea) {{
-        rawTextArea.addEventListener("input", function() {{
-        document.getElementById("aqs-char-count").textContent = rawTextArea.value.length.toLocaleString() + " characters";
-        }});
-    }}
-
-    var sourceTextArea = document.getElementById("aqs-ext-source");
-    if (sourceTextArea) {{
-        sourceTextArea.addEventListener("input", function() {{
-        document.getElementById("aqs-source-char-count").textContent = sourceTextArea.value.length.toLocaleString() + " characters";
-        }});
-    }}
-
-    window.aqsParse = function() {{
-        var btn = document.getElementById("aqs-btn-parse");
-
-        if (!aqsConfirmDiscardChanges()) {{
-        return;
-        }}
-
-        if (currentMode === "pdf") {{
-        if (!selectedFile) {{
-            aqsStatus("aqs-parse-status", "error", "Please select a lecture PDF first.");
-            return;
-        }}
-
-        btn.disabled = true;
-        btn.innerHTML = '<span class="aqs-spinner"></span> Reading PDF…';
-
-        var reader = new FileReader();
-        reader.onload = function(e) {{
-            var base64 = e.target.result.split(",")[1];
-            aqsCallParse({{ pdf_base64: base64 }}, btn);
-        }};
-        reader.onerror = function() {{
-            btn.disabled = false;
-            btn.innerHTML = "✨ Parse with AI";
-            aqsStatus("aqs-parse-status", "error", "Could not read the PDF file.");
-        }};
-        reader.readAsDataURL(selectedFile);
-
-        }} else {{
-        var text = rawTextArea ? rawTextArea.value.trim() : "";
-        if (text.length < 50) {{
-            aqsStatus("aqs-parse-status", "error", "Please paste more lecture text first.");
-            return;
-        }}
-
-        btn.disabled = true;
-        btn.innerHTML = '<span class="aqs-spinner"></span> Analysing with AI…';
-        aqsCallParse({{ raw_text: text }}, btn);
-        }}
-    }};
-
-    function aqsCallParse(payload, btn) {{
-        aqsStatus("aqs-parse-status", "loading", "Extracting lecture structure and topics — this may take a moment…");
-
-        jQuery.ajax({{
-        type: "POST",
-        url: PARSE_URL,
-        data: JSON.stringify(payload),
-        contentType: "application/json",
-        timeout: 90000,
-        success: function(data) {{
-            btn.disabled = false;
-            btn.innerHTML = "✨ Parse with AI";
-
-            if (data.success && data.extracted) {{
-            aqsPopulateExtracted(data.extracted);
-            aqsStatus("aqs-parse-status", "success", "Lecture extracted successfully. Review and edit below.");
-            }} else {{
-            aqsStatus("aqs-parse-status", "error", data.error || "Extraction failed.");
-            }}
-        }},
-        error: function(xhr) {{
-            btn.disabled = false;
-            btn.innerHTML = "✨ Parse with AI";
-
-            var detail = "Extraction failed.";
-            try {{
-            var parsed = JSON.parse(xhr.responseText);
-            detail = parsed.detail || detail;
-            }} catch (e) {{}}
-
-            aqsStatus("aqs-parse-status", "error", detail);
-        }}
-        }});
-    }}
-    
-    function aqsFillEditor(item) {{
-    document.getElementById("aqs-ext-title").value = item.title || item.suggested_title || "";
-    document.getElementById("aqs-ext-week").value = item.week || item.suggested_week || 1;
-    document.getElementById("aqs-ext-course-id").value = item.course_id || "{self.course_id}";
-    document.getElementById("aqs-ext-course-name").value = item.course_name || "";
-    document.getElementById("aqs-ext-source").value = item.source_text || "";
-    document.getElementById("aqs-ext-summary").value = item.summary || "";
-    document.getElementById("aqs-require-reassessment").checked = false;
-
-    document.getElementById("aqs-source-char-count").textContent =
-        (item.source_text || "").length.toLocaleString() + " characters";
-
-    currentTopics = Array.isArray(item.topics) ? item.topics.slice() : [];
-    aqsRenderTopics();
-
-    editingContentId = item.id || null;
-    editingContentActive = item.active !== false;
-    aqsRenderReassessmentField();
-    aqsSetEditorBaseline(editingContentId ? aqsGetEditorState() : aqsEmptyEditorState());
-
-    var saveBtn = document.getElementById("aqs-btn-save");
-    var cancelBtn = document.getElementById("aqs-btn-cancel-edit");
-    if (saveBtn) saveBtn.innerHTML = editingContentId ? "💾 Update Lecture" : "💾 Save Lecture";
-    if (cancelBtn) cancelBtn.style.display = editingContentId ? "" : "none";
-
-    var section = document.getElementById("aqs-extracted-section");
-    section.style.display = "";
-    setTimeout(function() {{
-        section.scrollIntoView({{ behavior: "smooth", block: "start" }});
-    }}, 100);
-}}
-
-window.aqsCancelEdit = function(force) {{
-    if (!force && !aqsConfirmDiscardChanges()) {{
-        return;
-    }}
-
-    editingContentId = null;
-    editingContentActive = true;
-    aqsRenderReassessmentField();
-
-    document.getElementById("aqs-ext-title").value = "";
-    document.getElementById("aqs-ext-week").value = 1;
-    document.getElementById("aqs-ext-course-name").value = "";
-    document.getElementById("aqs-ext-source").value = "";
-    document.getElementById("aqs-ext-summary").value = "";
-    document.getElementById("aqs-require-reassessment").checked = false;
-    document.getElementById("aqs-source-char-count").textContent = "0 characters";
-
-    currentTopics = [];
-    aqsRenderTopics();
-
-    var saveBtn = document.getElementById("aqs-btn-save");
-    var cancelBtn = document.getElementById("aqs-btn-cancel-edit");
-    if (saveBtn) saveBtn.innerHTML = "💾 Save Lecture";
-    if (cancelBtn) cancelBtn.style.display = "none";
-
-    document.getElementById("aqs-extracted-section").style.display = "none";
-    aqsStatus("aqs-save-status", "", "");
-    aqsSetEditorBaseline(aqsEmptyEditorState());
-}};
-
-window.aqsEditContent = function(contentId) {{
-    if (!aqsConfirmDiscardChanges()) {{
-        return;
-    }}
-
-    aqsStatus("aqs-save-status", "loading", "Loading lecture for editing…");
-
-    jQuery.ajax({{
-        type: "POST",
-        url: GET_CONTENT_ITEM_URL,
-        data: JSON.stringify({{
-            content_id: contentId
-        }}),
-        contentType: "application/json",
-        success: function(data) {{
-            if (data.success && data.item) {{
-                aqsStatus("aqs-save-status", "", "");
-                aqsFillEditor(data.item);
-            }} else {{
-                aqsStatus("aqs-save-status", "error", data.error || "Could not load lecture.");
-            }}
-        }},
-        error: function() {{
-            aqsStatus("aqs-save-status", "error", "Could not load lecture.");
-        }}
-    }});
-}};
-
-window.aqsToggleActive = function(contentId, nextActive) {{
-    jQuery.ajax({{
-        type: "POST",
-        url: TOGGLE_CONTENT_URL,
-        data: JSON.stringify({{
-            content_id: contentId,
-            active: nextActive
-        }}),
-        contentType: "application/json",
-        success: function(data) {{
-            if (data.success) {{
-                aqsLoadExisting();
-            }} else {{
-                alert(data.error || "Could not update lecture status.");
-            }}
-        }},
-        error: function() {{
-            alert("Could not update lecture status.");
-        }}
-    }});
-}};
-
-    function aqsPopulateExtracted(ext) {{
-    aqsFillEditor({{
-        id: null,
-        course_id: document.getElementById("aqs-ext-course-id").value || "{self.course_id}",
-        course_name: ext.course_name || document.getElementById("aqs-ext-course-name").value || "",
-        title: ext.suggested_title || "",
-        week: ext.suggested_week || 1,
-        topics: Array.isArray(ext.topics) ? ext.topics.slice() : [],
-        source_text: ext.source_text || "",
-        summary: ext.summary || "",
-        active: true
-    }});
-}}
-
-    function aqsRenderTopics() {{
-        var editor = document.getElementById("aqs-topics-editor");
-        var topicInput = document.getElementById("aqs-topic-input");
-
-        editor.innerHTML = "";
-
-        currentTopics.forEach(function(topic, i) {{
-        var tag = document.createElement("span");
-        tag.className = "aqs-topic-tag";
-        tag.innerHTML = aqsEscape(topic) +
-            '<button class="aqs-topic-remove" title="Remove" onclick="aqsRemoveTopic(' + i + ')">×</button>';
-        editor.appendChild(tag);
-        }});
-
-        editor.appendChild(topicInput);
-        topicInput.focus();
-    }}
-
-    window.aqsRemoveTopic = function(i) {{
-        currentTopics.splice(i, 1);
-        aqsRenderTopics();
-    }};
-
-    window.addEventListener("beforeunload", function(event) {{
-        if (!aqsIsEditorDirty()) return;
-        event.preventDefault();
-        event.returnValue = "";
-    }});
-
-    document.addEventListener("keydown", function(e) {{
-        var topicInput = document.getElementById("aqs-topic-input");
-        if (!topicInput || document.activeElement !== topicInput) return;
-
-        if (e.key === "Enter") {{
-        e.preventDefault();
-        var val = topicInput.value.trim();
-        if (val && currentTopics.indexOf(val) === -1) {{
-            currentTopics.push(val);
-            topicInput.value = "";
-            aqsRenderTopics();
-        }}
-        }}
-    }});
-
-    window.aqsSaveContent = function() {{
-    var title = document.getElementById("aqs-ext-title").value.trim();
-    var week = parseInt(document.getElementById("aqs-ext-week").value || "1", 10);
-    var courseId = document.getElementById("aqs-ext-course-id").value.trim();
-    var courseName = document.getElementById("aqs-ext-course-name").value.trim();
-    var sourceText = document.getElementById("aqs-ext-source").value.trim();
-    var normalizedTopics = aqsNormalizeTopics(currentTopics);
-
-    if (!title) {{
-        aqsStatus("aqs-save-status", "error", "Please enter a lecture title.");
-        return;
-    }}
-    if (!courseId) {{
-        aqsStatus("aqs-save-status", "error", "Please enter a Course ID.");
-        return;
-    }}
-    if (!courseName) {{
-        aqsStatus("aqs-save-status", "error", "Please enter a Course Name.");
-        return;
-    }}
-    if (normalizedTopics.length === 0) {{
-        aqsStatus("aqs-save-status", "error", "Please add at least one topic.");
-        return;
-    }}
-    if (sourceText.length < 50) {{
-        aqsStatus("aqs-save-status", "error", "Source text is too short.");
-        return;
-    }}
-    if (isSaveInFlight) {{
-        return;
-    }}
-
-    var isEdit = !!editingContentId;
-    var targetUrl = isEdit ? UPDATE_CONTENT_URL : SAVE_CONTENT_URL;
-    var requireReassessment = !!document.getElementById("aqs-require-reassessment").checked;
-    currentTopics = normalizedTopics;
-    aqsRenderTopics();
-
-    var payload = {{
-        course_id: courseId,
-        course_name: courseName,
-        title: title,
-        week: week,
-        topics: normalizedTopics,
-        source_text: sourceText,
-        active: editingContentActive,
-        require_reassessment: requireReassessment
-    }};
-
-    if (isEdit) {{
-        payload.content_id = editingContentId;
-    }}
-
-    var saveBtn = document.getElementById("aqs-btn-save");
-    isSaveInFlight = true;
-    saveBtn.disabled = true;
-    saveBtn.innerHTML = '<span class="aqs-spinner"></span> ' + (isEdit ? 'Updating…' : 'Saving…');
-
-    jQuery.ajax({{
-        type: "POST",
-        url: targetUrl,
-        data: JSON.stringify(payload),
-        contentType: "application/json",
-        success: function(data) {{
-            isSaveInFlight = false;
-            saveBtn.disabled = false;
-            saveBtn.innerHTML = isEdit ? "💾 Update Lecture" : "💾 Save Lecture";
-
-            if (data.success) {{
-                var settingsCourseField = document.querySelector('#aqs-settings-form input[name="course_id"]');
-                if (settingsCourseField) {{
-                    settingsCourseField.value = courseId;
-                }}
-
-                aqsStatus(
-                    "aqs-save-status",
-                    "success",
-                    isEdit
-                        ? (requireReassessment ? "Lecture updated. Students will redo assessment for this lecture." : "Lecture updated successfully.")
-                        : "Lecture saved successfully."
-                );
-                aqsCancelEdit(true);
-                aqsLoadExisting();
-            }} else {{
-                aqsStatus("aqs-save-status", "error", data.error || "Save failed.");
-            }}
-        }},
-        error: function() {{
-            isSaveInFlight = false;
-            saveBtn.disabled = false;
-            saveBtn.innerHTML = isEdit ? "💾 Update Lecture" : "💾 Save Lecture";
-            aqsStatus("aqs-save-status", "error", "Network error — could not save lecture.");
-        }}
-    }});
-}};
-
-    function aqsLoadExisting() {{
-    var list = document.getElementById("aqs-existing-list");
-    list.innerHTML = '<p class="aqs-empty"><span class="aqs-spinner"></span> Loading…</p>';
-
-    var currentCourseId =
-        (document.getElementById("aqs-ext-course-id") && document.getElementById("aqs-ext-course-id").value.trim()) ||
-        (document.querySelector('#aqs-settings-form input[name="course_id"]') && document.querySelector('#aqs-settings-form input[name="course_id"]').value.trim()) ||
-        "{self.course_id}";
-
-    jQuery.ajax({{
-        type: "POST",
-        url: LIST_CONTENT_URL,
-        data: JSON.stringify({{
-            course_id: currentCourseId
-        }}),
-        contentType: "application/json",
-        success: function(data) {{
-            if (!data.success || !data.items || data.items.length === 0) {{
-                list.innerHTML = '<p class="aqs-empty">No saved lectures yet for course ' + aqsEscape(currentCourseId) + '.</p>';
-                return;
-            }}
-
-            var html = "";
-            data.items.forEach(function(item) {{
-                var statusClass = item.active ? "aqs-status-active" : "aqs-status-inactive";
-                var statusText = item.active ? "Active" : "Inactive";
-                var toggleLabel = item.active ? "Deactivate" : "Activate";
-
-                html +=
-                    '<div class="aqs-content-item">' +
-                        '<div>' +
-                            '<div class="aqs-content-item-title">' + aqsEscape(item.title) + '</div>' +
-                            '<div class="aqs-content-item-meta">' +
-                                'Week ' + (item.week || "?") + ' · ' +
-                                ((item.topics || []).length) + ' topic' + (((item.topics || []).length) === 1 ? '' : 's') +
-                            '</div>' +
-                            '<div style="margin-top:8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">' +
-                                '<span class="aqs-status-chip ' + statusClass + '">' + statusText + '</span>' +
-                                '<div class="aqs-actions">' +
-                                    '<button type="button" class="aqs-btn-secondary" onclick="aqsEditContent(\\'' + item.id + '\\')">Edit</button>' +
-                                    '<button type="button" class="aqs-btn-secondary" onclick="aqsToggleActive(\\'' + item.id + '\\', ' + (!item.active) + ')">' + toggleLabel + '</button>' +
-                                '</div>' +
-                            '</div>' +
-                        '</div>' +
-                        '<span class="aqs-type-badge aqs-type-lecture">Lecture</span>' +
-                    '</div>';
-            }});
-
-            list.innerHTML = html;
-        }},
-        error: function() {{
-            list.innerHTML = '<p class="aqs-empty">Could not load saved lectures.</p>';
-        }}
-    }});
-}}
-
-    document.getElementById("aqs-settings-form").addEventListener("submit", function(e) {{
-        e.preventDefault();
-
-        var data = {{}};
-        new FormData(this).forEach(function(v, k) {{
-        data[k] = v;
-        }});
-        data.max_questions = parseInt(data.max_questions, 10);
-
-        jQuery.ajax({{
-        type: "POST",
-        url: SAVE_URL,
-        data: JSON.stringify(data),
-        contentType: "application/json",
-        success: function() {{
-            aqsStatus("aqs-settings-status", "success", "Settings saved.");
-        }},
-        error: function() {{
-            aqsStatus("aqs-settings-status", "error", "Failed to save settings.");
-        }}
-        }});
-    }});
-
-    function aqsResetInput() {{
-        selectedFile = null;
-        dropZone.classList.remove("has-file");
-        document.getElementById("aqs-drop-icon").textContent = "📄";
-        document.getElementById("aqs-drop-title").textContent = "Drop a lecture PDF here, or click to browse";
-        document.getElementById("aqs-drop-sub").textContent = "Lecture slides or notes only for this phase";
-        if (rawTextArea) rawTextArea.value = "";
-        document.getElementById("aqs-char-count").textContent = "0 characters";
-        currentTopics = [];
-        aqsStatus("aqs-parse-status", "", "");
-        aqsStatus("aqs-save-status", "", "");
-    }}
-
-    function aqsStatus(id, type, msg) {{
-        var el = document.getElementById(id);
-        if (!el) return;
-
-        if (!type || !msg) {{
-        el.innerHTML = "";
-        return;
-        }}
-
-        if (type === "loading") {{
-        el.innerHTML = '<div class="aqs-loading-inline"><span class="aqs-spinner"></span>' + aqsEscape(msg) + '</div>';
-        }} else {{
-        var cls = type === "success" ? "aqs-status-success" : "aqs-status-error";
-        el.innerHTML = '<div class="' + cls + '">' + aqsEscape(msg) + '</div>';
-        }}
-    }}
-
-    function aqsEscape(s) {{
-        return String(s || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }}
-
-    aqsLoadExisting();
-
-    }})();
-    </script>
-    </div>
-    """
-        return Fragment(html)
+        """The page instructors use for lectures, saved questions and settings."""
+        frag = Fragment(self.resource_string("static/html/studio.html"))
+        for name in ("quiz", "question", "studio"):
+            # The same look as the quiz. Its own id keeps it apart from the quiz preview on the same page.
+            frag.add_css(self.resource_string(f"static/css/{name}.css").replace("#aq-root", "#aq-studio"))
+        frag.add_javascript(self.resource_string("static/js/studio.js"))
+        frag.initialize_js("AdaptiveQuizStudio", {
+            "display_name": self.display_name,
+            "course_id": self.course_id,
+            "backend_url": self.backend_url,
+            "max_questions": self.max_questions,
+        })
+        return frag
 
     # ------------------------------------------------------------------ #
     # Handlers — called by quiz.js via runtime.handlerUrl()              #
@@ -2333,6 +1159,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         }
 
     @XBlock.json_handler
+    @author_only
     def studio_submit(self, data, suffix=""):
         """Save Studio editor fields."""
         self.display_name = data.get("display_name", self.display_name)
@@ -2342,6 +1169,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         return {"success": True}
     
     @XBlock.json_handler
+    @author_only
     def parse_pdf(self, data, suffix=""):
         """
         Proxy PDF/text to backend parser for Studio content ingestion.
@@ -2353,12 +1181,10 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             payload["raw_text"] = data["raw_text"]
         else:
             return {"success": False, "error": "No content provided."}
-        resp = self._api("/api/quiz/content/parse", payload=payload, timeout=90)
-        if resp and resp.get("success"):
-            return {"success": True, "extracted": resp.get("extracted", {})}
-        return {"success": False, "error": "Content extraction failed. Check backend logs."}
+        return self._api("/api/quiz/content/parse", payload=payload, timeout=PARSE_TIMEOUT, return_error_payload=True)
 
     @XBlock.json_handler
+    @author_only
     def save_content_item(self, data, suffix=""):
         """
         Save reviewed lecture content to MongoDB.
@@ -2386,6 +1212,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         return {"success": False, "error": "Failed to save content item."}
     
     @XBlock.json_handler
+    @author_only
     def update_content_item(self, data, suffix=""):
         required = ["content_id", "course_id", "course_name", "title", "week", "topics", "source_text"]
         for field in required:
@@ -2411,6 +1238,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
 
 
     @XBlock.json_handler
+    @author_only
     def toggle_content_item(self, data, suffix=""):
         content_id = data.get("content_id")
         if not content_id:
@@ -2428,6 +1256,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
 
 
     @XBlock.json_handler
+    @author_only
     def get_content_item_studio(self, data, suffix=""):
         content_id = data.get("content_id")
         if not content_id:
@@ -2439,12 +1268,49 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         return {"success": False, "error": "Could not load content item."}
 
     @XBlock.json_handler
+    @author_only
     def list_content_studio(self, data, suffix=""):
         course_id = data.get("course_id") or self.course_id
-        resp = self._api(f"/api/quiz/content/{course_id}?include_inactive=true", method="GET")
-        if resp:
-            return {"success": True, "items": resp.get("items", [])}
-        return {"success": True, "items": []}
+        resp = self._api(
+            f"/api/quiz/content/{quote(course_id, safe='')}?include_inactive=true", method="GET", return_error_payload=True)
+        if resp.get("success") is False:
+            return resp
+        return {"success": True, "items": resp.get("items", [])}
+
+    @XBlock.json_handler
+    @author_only
+    def list_bank_questions(self, data, suffix=""):
+        """One page of the saved questions of the course, with their answers and reports."""
+        course_id = quote(data.get("course_id") or self.course_id, safe="")
+        filters = {name: data[name] for name in ("lecture_id", "status", "search", "page") if data.get(name)}
+        return self._api(f"/api/quiz/bank/{course_id}?{urlencode(filters)}", method="GET", return_error_payload=True)
+
+    @XBlock.json_handler
+    @author_only
+    def update_bank_question(self, data, suffix=""):
+        return self._api("/api/quiz/bank/update", payload=data, return_error_payload=True)
+
+    @XBlock.json_handler
+    @author_only
+    def set_bank_question_visibility(self, data, suffix=""):
+        return self._api("/api/quiz/bank/visibility", payload=data, return_error_payload=True)
+
+    @XBlock.json_handler
+    @author_only
+    def resolve_bank_reports(self, data, suffix=""):
+        return self._api("/api/quiz/bank/resolve-reports", payload=data, return_error_payload=True)
+
+    @XBlock.json_handler
+    def report_question(self, data, suffix=""):
+        """A student says that the question on their screen has a problem."""
+        if not self.current_result_json:
+            return ANSWER_FIRST
+        return self._api("/api/quiz/bank/report", return_error_payload=True, payload={
+            "student_id": self._student_id(),
+            "course_id": self._active_course_id(),
+            "reason": data.get("reason"),
+            "question": self._current_question(),
+        })
     
     @XBlock.json_handler
     def get_content(self, data, suffix=""):

@@ -1,0 +1,161 @@
+<div id="aq-studio" class="aqs">
+  <h2 class="aq-page-title aqs-name">Adaptive quiz</h2>
+  <div class="aqs-tabs" role="tablist" aria-label="Adaptive quiz">
+    <button type="button" class="aqs-tab" role="tab" id="aqs-tab-lectures" aria-controls="aqs-panel-lectures" aria-selected="true">Lectures</button>
+    <button type="button" class="aqs-tab" role="tab" id="aqs-tab-questions" aria-controls="aqs-panel-questions" aria-selected="false" tabindex="-1">Questions <span id="aqs-tab-reports"></span></button>
+    <button type="button" class="aqs-tab" role="tab" id="aqs-tab-settings" aria-controls="aqs-panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+  </div>
+
+  <!-- Shown instead of a browser pop-up when unsaved work would be lost. -->
+  <div class="aq-strip aqs-unsaved aq-hidden" id="aqs-unsaved" role="alertdialog" aria-labelledby="aqs-unsaved-text">
+    <p id="aqs-unsaved-text">You have changes that are not saved.</p>
+    <div class="aq-row-actions">
+      <button type="button" class="aq-second-btn aq-small-btn" id="aqs-unsaved-keep">Keep editing</button>
+      <button type="button" class="aq-second-btn aq-small-btn" id="aqs-unsaved-discard">Discard changes</button>
+    </div>
+  </div>
+
+  <!-- ── LECTURES ── -->
+  <div role="tabpanel" id="aqs-panel-lectures" aria-labelledby="aqs-tab-lectures">
+    <div id="aqs-lectures-view">
+      <div class="aqs-head">
+        <p class="aqs-about">Students practise on these lectures. <span id="aqs-lectures-course"></span></p>
+        <button type="button" class="aq-main-btn aq-small-btn" id="aqs-add-lecture">Add a lecture</button>
+      </div>
+      <p class="aqs-status" id="aqs-lectures-status" role="status"></p>
+      <div class="aqs-list" id="aqs-lectures-list"></div>
+    </div>
+
+    <!-- Adding: choose where the text comes from -->
+    <form class="aq-hidden" id="aqs-source-view" novalidate>
+      <h3 class="aq-section-title" id="aqs-source-title" tabindex="-1">Add a lecture</h3>
+      <div class="aqs-segment" role="radiogroup" aria-label="Where is the lecture?">
+        <label class="aqs-radio"><input type="radio" name="source" value="pdf" checked> A PDF file</label>
+        <label class="aqs-radio"><input type="radio" name="source" value="text"> Text I paste</label>
+      </div>
+      <div class="aqs-field" id="aqs-pdf-box">
+        <label for="aqs-pdf">Lecture PDF</label>
+        <p class="aqs-hint" id="aqs-pdf-hint">Choose a file or drop it in the box. Scanned pages without text cannot be read.</p>
+        <input type="file" id="aqs-pdf" accept="application/pdf,.pdf" aria-describedby="aqs-pdf-hint">
+      </div>
+      <div class="aqs-field aq-hidden" id="aqs-text-box">
+        <label for="aqs-text">Lecture text</label>
+        <textarea id="aqs-text" rows="8"></textarea>
+      </div>
+      <p class="aq-side-error aq-hidden" id="aqs-source-error" role="alert"></p>
+      <div class="aqs-actions">
+        <button type="submit" class="aq-main-btn aq-small-btn" id="aqs-read">Read the lecture</button>
+        <button type="button" class="aq-second-btn aq-small-btn" id="aqs-source-cancel">Cancel</button>
+        <span class="aq-inline-wait aq-hidden" id="aqs-reading" role="status"></span>
+      </div>
+    </form>
+
+    <!-- Checking and saving, for new and existing lectures -->
+    <form class="aq-hidden" id="aqs-lecture-view" novalidate>
+      <h3 class="aq-section-title" id="aqs-lecture-title" tabindex="-1"></h3>
+      <p class="aqs-note aq-hidden" id="aqs-lecture-note"></p>
+      <div class="aqs-fields">
+        <div class="aqs-field aqs-wide">
+          <label for="aqs-title">Lecture title</label>
+          <input type="text" id="aqs-title" name="title" autocomplete="off">
+        </div>
+        <div class="aqs-field aqs-narrow">
+          <label for="aqs-week">Week</label>
+          <input type="number" id="aqs-week" name="week" min="1" max="60">
+        </div>
+        <div class="aqs-field aqs-wide">
+          <label for="aqs-course-name">Course name</label>
+          <input type="text" id="aqs-course-name" name="course_name" autocomplete="off">
+        </div>
+        <div class="aqs-field aqs-narrow">
+          <label for="aqs-course-id">Course ID</label>
+          <input type="text" id="aqs-course-id" name="course_id" autocomplete="off">
+        </div>
+      </div>
+      <div class="aqs-field">
+        <label for="aqs-topic">Topics</label>
+        <p class="aqs-hint" id="aqs-topic-hint">Students get a level for each topic. Three to six topics work best.</p>
+        <ul class="aqs-topics" id="aqs-topics"></ul>
+        <div class="aqs-add">
+          <input type="text" id="aqs-topic" aria-describedby="aqs-topic-hint" autocomplete="off">
+          <button type="button" class="aq-second-btn aq-small-btn" id="aqs-add-topic">Add topic</button>
+        </div>
+      </div>
+      <div class="aqs-field">
+        <label for="aqs-source">Lecture text</label>
+        <p class="aqs-hint">Every question is written from this text. <span id="aqs-source-count"></span></p>
+        <textarea id="aqs-source" name="source_text" rows="8"></textarea>
+        <p class="aqs-hint aqs-strong aq-hidden" id="aqs-text-changed">You changed the text. Saved questions about the old text will no longer be used.</p>
+      </div>
+      <label class="aqs-check aq-hidden" id="aqs-reassess-box">
+        <input type="checkbox" id="aqs-reassess" name="require_reassessment">
+        <span>Ask students to answer the starting-level questions for this lecture again</span>
+      </label>
+      <p class="aq-side-error aq-hidden" id="aqs-lecture-error" role="alert"></p>
+      <div class="aqs-actions">
+        <button type="submit" class="aq-main-btn aq-small-btn" id="aqs-save-lecture">Save lecture</button>
+        <button type="button" class="aq-second-btn aq-small-btn" id="aqs-lecture-cancel">Cancel</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ── QUESTIONS ── -->
+  <div class="aq-hidden" role="tabpanel" id="aqs-panel-questions" aria-labelledby="aqs-tab-questions">
+    <p class="aqs-about">Questions that the AI wrote and that were checked. New ones are added while students practise.</p>
+    <form class="aqs-filters" id="aqs-filters" role="search">
+      <div class="aqs-field">
+        <label for="aqs-filter-search">Find words in a question</label>
+        <input type="search" id="aqs-filter-search" name="search" autocomplete="off">
+      </div>
+      <div class="aqs-field">
+        <label for="aqs-filter-lecture">Lecture</label>
+        <select id="aqs-filter-lecture" name="lecture_id"></select>
+      </div>
+      <div class="aqs-field">
+        <label for="aqs-filter-status">Show</label>
+        <select id="aqs-filter-status" name="status">
+          <option value="">All questions</option>
+          <option value="reported">Reported by students</option>
+          <option value="hidden">Hidden</option>
+        </select>
+      </div>
+    </form>
+    <p class="aqs-status" id="aqs-questions-status" role="status"></p>
+    <div class="aqs-list" id="aqs-questions-list"></div>
+    <nav class="aqs-pages aq-hidden" id="aqs-pages" aria-label="Pages of questions">
+      <button type="button" class="aq-second-btn aq-small-btn" id="aqs-page-back">Previous</button>
+      <span id="aqs-page-text"></span>
+      <button type="button" class="aq-second-btn aq-small-btn" id="aqs-page-next">Next</button>
+    </nav>
+  </div>
+
+  <!-- ── SETTINGS ── -->
+  <div class="aq-hidden" role="tabpanel" id="aqs-panel-settings" aria-labelledby="aqs-tab-settings">
+    <form id="aqs-settings" novalidate>
+      <div class="aqs-field">
+        <label for="aqs-set-name">Title that students see</label>
+        <input type="text" id="aqs-set-name" name="display_name" autocomplete="off">
+      </div>
+      <div class="aqs-field">
+        <label for="aqs-set-count">Questions in a quiz</label>
+        <input type="number" id="aqs-set-count" name="max_questions" min="1" max="50" aria-describedby="aqs-set-count-hint">
+        <p class="aqs-hint" id="aqs-set-count-hint">Students can choose another number before they start.</p>
+      </div>
+      <div class="aqs-field">
+        <label for="aqs-set-course">Course ID</label>
+        <input type="text" id="aqs-set-course" name="course_id" autocomplete="off" aria-describedby="aqs-set-course-hint">
+        <p class="aqs-hint" id="aqs-set-course-hint">Lectures and questions belong to this course.</p>
+      </div>
+      <div class="aqs-field">
+        <label for="aqs-set-url">Address of the quiz server</label>
+        <input type="url" id="aqs-set-url" name="backend_url" autocomplete="off" aria-describedby="aqs-set-url-hint">
+        <p class="aqs-hint" id="aqs-set-url-hint">Change this only when the server moves.</p>
+      </div>
+      <p class="aq-side-error aq-hidden" id="aqs-settings-error" role="alert"></p>
+      <div class="aqs-actions">
+        <button type="submit" class="aq-main-btn aq-small-btn" id="aqs-save-settings">Save settings</button>
+        <span id="aqs-settings-status" role="status"></span>
+      </div>
+    </form>
+  </div>
+</div>

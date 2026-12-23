@@ -1,8 +1,9 @@
 """Checked questions, kept so other learners can use them without another AI call.
 
-Two collections:
-- question_bank:   one document per question and lecture text.
-- seen_questions:  which learner has already been shown which question.
+Three collections:
+- question_bank:    one document per question and lecture text.
+- seen_questions:   which learner has already been shown which question.
+- question_reports: what learners say is wrong with a question, one report per learner and question.
 
 A question belongs to the exact text of its lecture. When the text changes, the old
 questions are no longer found, because they may not match the lecture any more.
@@ -81,6 +82,7 @@ async def candidates(
         "difficulty": int(difficulty),
         "lecture_key": lecture_key(lecture_text),
         "version": BANK_VERSION,
+        "hidden": {"$ne": True},
         "question_hash": {"$nin": list(await seen_hashes(student_id, course_id, topic))},
     }
     if clean_only:
@@ -116,6 +118,7 @@ async def closest(
         "topic": {"$in": topics},
         "lecture_key": {"$in": [lecture_key(text) for text in lectures if _tidy(text) and _tidy(text) in chosen]},
         "version": BANK_VERSION,
+        "hidden": {"$ne": True},
         "question_hash": {"$nin": seen},
     })]
     if not found:
@@ -129,10 +132,10 @@ async def closest(
     return {field: best[field] for field in QUESTION_FIELDS if field in best}
 
 
-async def add(question: dict, *, course_id: str, lecture_text: str) -> bool:
-    """Keep a new question. Questions that no second model could check are not kept."""
+async def add(question: dict, *, course_id: str, lecture_text: str, hidden: bool = False) -> bool:
+    """Keep a new question. One that no second model could check is only kept hidden, for the instructor."""
     question["question_hash"] = question_hash(question)
-    if question.get("verified") is False:
+    if question.get("verified") is False and not hidden:
         return False
     key = lecture_key(lecture_text)
     item = {field: question[field] for field in QUESTION_FIELDS if field in question}
@@ -144,6 +147,8 @@ async def add(question: dict, *, course_id: str, lecture_text: str) -> bool:
         "difficulty": int(question["difficulty"]),
         "accepted_via_last_resort": bool(question.get("accepted_via_last_resort")),
         "times_shown": 0,
+        "open_reports": 0,
+        "hidden": hidden,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
     try:
@@ -174,3 +179,63 @@ async def mark_seen(question: dict, *, student_id: str, course_id: str) -> None:
     if result.upserted_id is not None:
         await db.question_bank.update_many(
             {"course_id": course_id, "question_hash": shown}, {"$inc": {"times_shown": 1}})
+
+
+# ── Instructor review and student reports ──────────────────────────────────
+
+async def lectures_in_use(course_id: str) -> list[dict]:
+    """Every lecture of the course with its topics and the keys its questions are stored under."""
+    lectures = [
+        {"id": str(item["_id"]), "text": str(item.get("source_text") or ""), "active": item.get("active", True),
+         "topics": [str(name).strip() for name in item.get("topics") or []]}
+        async for item in get_db().course_content.find({"course_id": course_id})
+    ]
+    for lecture in lectures:
+        lecture["keys"] = [lecture_key(lecture["text"])]
+        # A topic taught in two lectures has questions about both texts together.
+        for topic in lecture["topics"]:
+            texts = [other["text"] for other in lectures if other["active"] and topic in other["topics"]]
+            if len(texts) > 1:
+                lecture["keys"].append(lecture_key("\n\n".join(texts)))
+    return lectures
+
+
+async def update(question_id: str, changes: dict) -> bool:
+    """Save the instructor's version. The hash stays, so learners who saw the old one do not get it again."""
+    result = await get_db().question_bank.update_one({"_id": question_id}, {"$set": {
+        **changes, "verified": True, "edited_at": datetime.now(timezone.utc).isoformat()}})
+    return bool(result.matched_count) and await resolve_reports(question_id)
+
+
+async def set_hidden(question_id: str, hidden: bool) -> bool:
+    result = await get_db().question_bank.update_one({"_id": question_id}, {"$set": {"hidden": hidden}})
+    return bool(result.matched_count)
+
+
+async def resolve_reports(question_id: str) -> bool:
+    db = get_db()
+    await db.question_reports.update_many({"question_id": question_id}, {"$set": {"resolved": True}})
+    result = await db.question_bank.update_one({"_id": question_id}, {"$set": {"open_reports": 0}})
+    return bool(result.matched_count)
+
+
+async def report(question: dict, *, student_id: str, course_id: str, reason: str) -> None:
+    """Store a learner's report. Reporting the same question again replaces the first report."""
+    db = get_db()
+    shown = question.get("question_hash") or question_hash(question)
+    same_question = {"course_id": course_id, "question_hash": shown}
+    item = await db.question_bank.find_one(same_question)
+    if item is None:
+        # Shown but never kept. The instructor still gets to see it.
+        topic = str(question.get("topic") or "")
+        text = next((lecture["text"] for lecture in await lectures_in_use(course_id) if topic in lecture["topics"]), "")
+        await add(dict(question), course_id=course_id, lecture_text=text, hidden=True)
+        item = await db.question_bank.find_one(same_question) or {"_id": ""}
+
+    await db.question_reports.replace_one({"_id": f"{student_id}|{course_id}|{shown}"}, {
+        "question_id": item["_id"], "course_id": course_id, "student_id": student_id,
+        "reason": reason, "resolved": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }, upsert=True)
+    waiting = await db.question_reports.count_documents({"question_id": item["_id"], "resolved": False})
+    await db.question_bank.update_one({"_id": item["_id"]}, {"$set": {"open_reports": waiting}})

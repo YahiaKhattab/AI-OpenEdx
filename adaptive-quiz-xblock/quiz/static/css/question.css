@@ -620,6 +620,31 @@
   margin: -4px -12px -10px;
 }
 
+/* ── Report a question: below everything, so it never moves the question or the answer ── */
+#aq-root .aq-report {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 44px;
+  margin-top: 8px;
+}
+
+#aq-root .aq-report-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#aq-root .aq-report-reasons .aq-choice {
+  flex: 0 1 auto;
+}
+
+#aq-root .aq-report-status {
+  color: var(--aq-soft);
+  font-size: 14px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   #aq-root .aq-inline-spinner {
     animation-duration: 2.4s;
