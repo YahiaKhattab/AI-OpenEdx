@@ -179,7 +179,7 @@ def generate_hard():
 
 def test_the_example_is_one_the_rules_doubt():
     _, reasons = ai_engine.validate_question(json.loads(scenario()), LECTURE)
-    assert set(reasons) == ai_engine.REASONS_LEFT_TO_CHECK
+    assert set(reasons) == {"unsupported_numeric_detail", "too_many_out_of_source_specifics"}
 
 
 def test_everyday_words_and_numbers_do_not_use_up_every_ai(hard, providers):
@@ -224,3 +224,83 @@ def test_no_new_model_is_tried_after_the_time_limit(hard, providers, monkeypatch
     monkeypatch.setattr(ai_engine, "time", SimpleNamespace(time=time.time, monotonic=lambda: next(clock)))
     assert generate_hard()["question"]
     assert len(providers.calls) < 3
+
+
+# ── Topic rules: a word in a wrong option is not another topic ─────────────
+
+GIT_LECTURE = (
+    "Git is a distributed version control system. Developers clone a repository, commit locally, then push or pull. "
+    "A good commit message is specific: it says what changed and why, which helps review and history. "
+    "A merge conflict happens when two changes touch the same lines. ") * 5
+
+
+def commit_question(**changes):
+    return json.dumps({
+        "question": "Suppose a reviewer reads the history a year later. Given that, which commit message helps most?",
+        "options": {
+            "A": "Reject empty passwords at login, because blank values reached the database",
+            "B": "Repair the login pipeline, because the last push did not behave as expected",
+            "C": "Change several login files, because the reviewer asked for another version",
+            "D": "Continue the login feature, because the previous commit was not finished"},
+        "correct_answer": "A", "explanation": "It says what changed and why.",
+        "topic": "Commit Quality", "difficulty": 4, **changes})
+
+
+COMMIT_ANSWER = json.loads(commit_question())["options"]["A"]
+
+
+@pytest.fixture
+def commits(checker, providers, monkeypatch):
+    names = ("first", "second", "third")
+    for name in names:
+        providers.reply(f"{name}-model", content=commit_question())
+    # Git challenges use their own fixed list of providers.
+    monkeypatch.setattr(ai_engine, "GIT_CHALLENGE_SAFE_PROVIDER_ORDER", list(names))
+    monkeypatch.setattr(ai_engine, "GIT_CHALLENGE_SAFE_MODEL_PREFERENCES", {name: [f"{name}-model"] for name in names})
+    checker.verdict = lambda prompt: checker.pick(prompt, COMMIT_ANSWER, about_topic=True)
+    return checker
+
+
+def generate_commit_question(profile="default"):
+    return asyncio.run(ai_engine.generate_question(
+        "Commit Quality", 4, GIT_LECTURE, course_id="CSEN603", generation_profile=profile))
+
+
+def test_the_keyword_rule_doubts_a_good_commit_question():
+    q = {**json.loads(commit_question())}
+    assert "git_commit_quality_wrong_focus" in ai_engine.validate_question(q, GIT_LECTURE, course_id="CSEN603")[1]
+
+
+@pytest.mark.parametrize("profile", ["default", "git_challenge"])
+def test_second_ai_decides_whether_a_question_fits_its_topic(commits, providers, profile):
+    assert generate_commit_question(profile)["verified"] is True
+    assert len(providers.calls) == 1
+
+
+def test_question_from_the_stuck_session_is_kept_as_a_reserve(commits, providers):
+    """Weak wrong options as well: better ones are tried first, but the student still gets a question."""
+    weak = {"A": COMMIT_ANSWER, "B": "Fix the pipeline", "C": "Update files", "D": "More work"}
+    for name in ("first", "second", "third"):
+        providers.reply(f"{name}-model", content=commit_question(options=weak))
+    reasons = set(ai_engine.validate_question(json.loads(commit_question(options=weak)), GIT_LECTURE, course_id="CSEN603")[1])
+    assert {"weak_distractors_high_difficulty", "git_commit_quality_wrong_focus"} <= reasons
+    result = generate_commit_question("git_challenge")
+    assert result["verified"] is True and result["accepted_via_last_resort"] is True
+
+
+@pytest.mark.parametrize("reply", [{"about_topic": False}, {}])
+def test_question_about_another_topic_is_thrown_away(commits, reply):
+    commits.verdict = lambda prompt: commits.pick(prompt, COMMIT_ANSWER, **reply)
+    with pytest.raises(ValueError):
+        generate_commit_question()
+
+
+def test_plain_question_is_used_when_nothing_better_comes(hard, providers):
+    plain = json.loads(scenario())
+    plain["question"] = "What is the best classification of an emailed receipt and a 99% availability target?"
+    for name in ("first", "second", "third"):
+        providers.reply(f"{name}-model", content=json.dumps(plain))
+    reasons = set(ai_engine.validate_question(plain, LECTURE)[1])
+    assert reasons & ai_engine.STYLE_REASONS
+    result = generate_hard()
+    assert result["verified"] is True and result["accepted_via_last_resort"] is True

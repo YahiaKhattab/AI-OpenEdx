@@ -469,6 +469,24 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     });
   }
 
+  // A new question can take longer than one request may last. The server keeps working on it,
+  // so asking again gets the same question. Resolves like post().
+  function askForQuestion(url, payload, triesLeft) {
+    var tries = triesLeft === undefined ? 4 : triesLeft;
+    return new Promise(function (resolve) {
+      jQuery.ajax({
+        type: 'POST', url: url,
+        data: JSON.stringify(payload || {}), contentType: 'application/json',
+        success: function (data) {
+          if (data && data.still_preparing && tries > 0) resolve(askForQuestion(url, payload, tries - 1));
+          else resolve(data && data.success !== false ? data : null);
+        },
+        // The web server gave up first. One more try joins the same work.
+        error: function () { resolve(tries > 0 ? askForQuestion(url, payload, 0) : null); }
+      });
+    });
+  }
+
   // ── Colours ────────────────────────────────────────────────────────
   // Open edX's Indigo theme marks a dark page with this class (and this cookie).
   function pageIsDark() {
@@ -786,7 +804,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     var session = startState.resumable;
     if (!session) return;
     setLoading('Opening your session…');
-    post(urlResumeSession, { selected_course_id: selectedCourseId, session_id: session.session_id }).then(function (data) {
+    askForQuestion(urlResumeSession, { selected_course_id: selectedCourseId, session_id: session.session_id }).then(function (data) {
       if (!data || !data.question) {
         goHomeWithError('Your session could not be opened just now. It is still saved, so please try again.');
         return;
@@ -2674,12 +2692,10 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
 
   function loadNextQuestion() {
     showMessage('#aq-question-error', '');
-    setLoading('Preparing your next question…');
-    jQuery.ajax({
-      type: 'POST', url: runtime.handlerUrl(element, 'get_question'),
-      data: JSON.stringify({}), contentType: 'application/json',
-      success: function (data) { renderQuestion(data); },
-      error: function () { showQuestionProblem('Could not load the next question.'); }
+    setLoading('Preparing your question…');
+    askForQuestion(runtime.handlerUrl(element, 'get_question')).then(function (data) {
+      if (data) renderQuestion(data);
+      else showQuestionProblem('No question could be prepared just now.');
     });
   }
 
@@ -2755,14 +2771,33 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   }
 
   // ── My progress ────────────────────────────────────────────────────
+  // Topics that are no longer in any lecture are left out. Nothing is deleted.
+  function keepCurrentTopics(progress) {
+    var kept = {};
+    var hidden = 0;
+    var mastery = progress.topic_mastery || {};
+    Object.keys(mastery).forEach(function (topic) {
+      if (lectureOfTopic(topic, progress.content_items)) kept[topic] = mastery[topic];
+      else hidden += 1;
+    });
+    function isKept(topic) { return topic in kept; }
+    return Object.assign({}, progress, {
+      topic_mastery: kept,
+      weak_topics: normalizeTopicList(progress.weak_topics).filter(isKept),
+      strong_topics: normalizeTopicList(progress.strong_topics).filter(isKept),
+      hidden_topics: hidden
+    });
+  }
+
   function buildDashboardModel(progress, sessions, mistakeGroups) {
+    function isCurrent(topic) { return !!lectureOfTopic(topic, progress.content_items); }
     var recentSignals = getRecentPerformanceSignals(sessions);
     var topicSignals = getDashboardTopicSignals(progress);
     var latestSession = getLatestCourseSession(sessions);
     var model = {
       progress: progress,
       sessions: sessions,
-      mistakes: listMistakes(mistakeGroups),
+      mistakes: listMistakes(mistakeGroups).filter(function (mistake) { return isCurrent(mistake.topic); }),
       overallAccuracy: typeof progress.overall_accuracy === 'number' ? progress.overall_accuracy : null,
       recentIncorrectRate: recentSignals.recentIncorrectRate,
       weakTopics: topicSignals.weakTopics,
@@ -2771,7 +2806,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       strongestTopic: getStrongestCourseTopic(progress, topicSignals.strongTopics),
       weakestTopic: getWeakestCourseTopic(progress, topicSignals.weakTopics)
     };
-    model.reviewTopic = getRecommendedReviewTopics(latestSession)[0] || model.weakestTopic;
+    model.reviewTopic = getRecommendedReviewTopics(latestSession).filter(isCurrent)[0] || model.weakestTopic;
     model.perspective = chooseDashboardPerspective(model);
     return model;
   }
@@ -2806,7 +2841,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         return;
       }
       renderDashboard(buildDashboardModel(
-        replies[0], (replies[1] && replies[1].sessions) || [], (replies[2] && replies[2].groups) || []));
+        keepCurrentTopics(replies[0]), (replies[1] && replies[1].sessions) || [], (replies[2] && replies[2].groups) || []));
     });
   }
 
@@ -2834,6 +2869,12 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
         return elementFrom(topicRowHtml(topic, level, null,
           (lecture && typeof lecture.week === 'number' ? 'Week ' + lecture.week + ' · ' : '') + LEVELS[levelIndex(level)].name + ' questions'));
       });
+
+    if (!Object.keys(mastery).length) $('#aq-dashboard-topics').innerHTML = '<p class="aq-level-text">No level yet in your current lectures.</p>';
+    showMessage('#aq-hidden-topics', progress.hidden_topics
+      ? count(progress.hidden_topics, 'older topic') + (progress.hidden_topics === 1 ? ' is' : ' are') + ' not shown, because your lectures no longer have ' +
+        (progress.hidden_topics === 1 ? 'it.' : 'them.')
+      : '');
 
     renderWithMore('#aq-dashboard-mistakes', '#aq-btn-all-mistakes', model.mistakes, 3,
       'Show all ' + model.mistakes.length + ' topics with mistakes', function (mistake) {
@@ -3072,8 +3113,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
           state.maxQuestionsCurrent = questionCount;
           startDiagnosticFlow(data);
         } else {
-          state.maxQuestionsCurrent = (data && data.max_questions) ? data.max_questions : questionCount;
-          renderQuestion(data);
+          state.maxQuestionsCurrent = questionCount;
+          loadNextQuestion();
         }
       },
       error: function () { goHomeWithError('The quiz server is not reachable. Please try again.'); }
@@ -3094,23 +3135,12 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
 
   function loadDiagnosticQuestion() {
     setLoading('Preparing assessment question…');
-    jQuery.ajax({
-      type: 'POST',
-      url: urlGetDiagQ,
-      data: JSON.stringify({}),
-      contentType: 'application/json',
-      success: function (data) {
-        if (!data.success) {
-          goHomeWithError(data.error || 'The next question could not be prepared. Please try again.');
-          return;
-        }
-        renderDiagnosticQuestion(data);
-      },
-      error: function () {
-        goHomeWithError('The next question could not be prepared. Please try again.');
-      }
+    askForQuestion(urlGetDiagQ).then(function (data) {
+      if (data) renderDiagnosticQuestion(data);
+      else goHomeWithError('The next question could not be prepared. Please try again.');
     });
   }
+
   function renderDiagnosticQuestion(data) {
     var q = data.question;
     diagState.answered = false;
@@ -3272,16 +3302,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
   function finalizeDiagnosticSession() {
     setLoading('Preparing your quiz…');
     post(urlFinalizeSession).then(function (data) {
-      if (!data) {
-        goHomeWithError('The quiz could not start. Your starting level is saved, so you can start again from here.');
-      } else if (data.question) {
-        renderQuestion({
-          success: true, question: data.question, questions_seen: 0,
-          max_questions: data.max_questions || state.maxQuestionsCurrent
-        });
-      } else {
-        loadNextQuestion();
-      }
+      if (data) loadNextQuestion();
+      else goHomeWithError('The quiz could not start. Your starting level is saved, so you can start again from here.');
     });
   }
 

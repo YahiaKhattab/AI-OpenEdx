@@ -34,8 +34,7 @@ class FakeBackend:
             return {"success": True, "session_id": "s1", "topics": ["Recursion"], "max_questions": 3,
                     "question": self.question({"topic": "Recursion", "difficulty": 2})}
         if name == "session/finalize":
-            return {"success": True, "session_id": "s1", "topics": ["Recursion"], "first_question": {
-                "success": True, "question": self.question({"topic": "Recursion", "difficulty": 2})}}
+            return {"success": True, "session_id": "s1", "topics": ["Recursion"], "resolved_source_text": "text"}
         if name == "diagnostic/generate":
             return {"success": True, "topic": "Recursion",
                     "question": self.question({"topic": "Recursion", "difficulty": 2})}

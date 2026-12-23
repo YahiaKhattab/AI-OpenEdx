@@ -25,8 +25,11 @@ log = logging.getLogger(__name__)
 # container itself. host.docker.internal is the computer that runs Docker Desktop.
 DEFAULT_BACKEND_URL = "http://host.docker.internal:8100"
 
-QUESTION_GENERATE_TIMEOUT = 120
-DIAGNOSTIC_GENERATE_TIMEOUT = 120
+# Open edX's web server gives up on a request after about 60 seconds. The backend answers sooner:
+# with the question, or with "still preparing", and then the page asks again.
+QUESTION_GENERATE_TIMEOUT = 50
+DIAGNOSTIC_GENERATE_TIMEOUT = 50
+STILL_PREPARING = {"success": False, "still_preparing": True}
 SIMILAR_QUESTION_TIMEOUT = 120
 SESSION_START_TIMEOUT = 60
 ANSWER_SUBMIT_TIMEOUT = 45
@@ -1584,7 +1587,8 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         self.current_difficulty       = start_resp.get("current_difficulty", 3)
         self.current_topic            = (start_resp.get("topics") or [""])[0]
 
-        return self._fetch_and_store_question()
+        # The page asks for the first question the same way as for every other one.
+        return {"success": True, "question": None}
 
     @XBlock.json_handler
     def get_resumable_session(self, data, suffix=""):
@@ -1651,6 +1655,8 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             timeout=SESSION_START_TIMEOUT,
         )
 
+        if resp and resp.get("still_preparing"):
+            return STILL_PREPARING
         if not resp or not resp.get("success") or not resp.get("question"):
             return {
                 "success": False,
@@ -1726,6 +1732,8 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             "target_questions": target_questions,
         }, timeout=DIAGNOSTIC_GENERATE_TIMEOUT)
 
+        if resp and resp.get("still_preparing"):
+            return STILL_PREPARING
         if not resp or not resp.get("success"):
             return {"success": False, "error": "Could not generate diagnostic question."}
 
@@ -1906,21 +1914,7 @@ window.aqsToggleActive = function(contentId, nextActive) {{
         topics                   = resp.get("topics", [])
         self.current_topic       = topics[0] if topics else ""
 
-        first_q = resp.get("first_question", {})
-        if first_q and first_q.get("success") and first_q.get("question"):
-            question = self._show_question(first_q["question"])
-            self.current_topic         = question.get("topic", self.current_topic)
-            self.current_difficulty    = question.get("difficulty", self.current_difficulty)
-            return {
-                "success": True,
-                "question": question,
-                "questions_seen": 0,
-                "max_questions": self.session_target_questions or self.max_questions,
-                "current_difficulty": self.current_difficulty,
-                "selected_mode": resp.get("selected_mode", selected_mode),
-                "effective_mode": resp.get("effective_mode", selected_mode),
-            }
-
+        # The page asks for the first question the same way as for every other one.
         return {"success": True, "question": None}
 
     @XBlock.json_handler
@@ -2586,6 +2580,8 @@ window.aqsToggleActive = function(contentId, nextActive) {{
             return_error_payload=True,
         )
 
+        if resp and resp.get("still_preparing"):
+            return STILL_PREPARING
         if not resp or resp.get("success") is False:
             upstream_error = (resp or {}).get("error", "Could not generate question. Try again.")
             failure_type = (resp or {}).get("failure_type", "unknown")

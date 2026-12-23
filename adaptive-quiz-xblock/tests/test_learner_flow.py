@@ -1,10 +1,12 @@
 import json
+from pathlib import Path
 
 import pytest
 
 
 def start(call, count=3):
-    return call("start_session", content_ids=["c1"], question_count=count)
+    call("start_session", content_ids=["c1"], question_count=count)
+    return call("get_question")
 
 
 def open_diagnostic(block):
@@ -15,7 +17,7 @@ def open_diagnostic(block):
 # --- the answer stays on the server until the learner has answered ---
 
 @pytest.mark.parametrize("handler, prepare", [
-    ("start_session", None), ("resume_session", None), ("finalize_session", None),
+    ("resume_session", None),
     ("get_question", start), ("similar_question", start), ("practice_recovery_step", start),
     ("get_diagnostic_question", None),
 ])
@@ -167,3 +169,30 @@ def test_page_gets_the_settings_and_no_outside_fonts(call, block):
     page = fragment.content + "".join(resource.data for resource in fragment.resources)
     assert "googleapis" not in page and "jsdelivr" not in page
     assert "alert(" not in page
+
+
+@pytest.mark.parametrize("handler, route, setup", [
+    ("get_question", "generate", start), ("resume_session", "session/resume", None),
+    ("get_diagnostic_question", "diagnostic/generate", None)])
+def test_page_is_told_to_ask_again_while_a_question_is_being_written(call, block, monkeypatch, handler, route, setup):
+    open_diagnostic(block)
+    if setup:
+        setup(call)
+    question_before = block.current_question_json
+    normal = block._api
+    monkeypatch.setattr(block, "_api", lambda path, **kwargs: (
+        {"success": False, "still_preparing": True} if path.endswith(route) else normal(path, **kwargs)))
+    reply = call(handler, session_id="s1", selected_course_id="c")
+    assert reply == {"success": False, "still_preparing": True}
+    assert block.current_question_json == question_before
+
+
+def test_first_question_after_the_starting_level_is_asked_for_like_any_other(call, block):
+    open_diagnostic(block)
+    assert call("finalize_session") == {"success": True, "question": None}
+    assert call("get_question")["question"]["question"]
+
+
+def test_page_asks_again_for_every_kind_of_question():
+    page = (Path(__file__).parents[1] / "quiz/static/js/quiz.js").read_text(encoding="utf-8")
+    assert page.count("askForQuestion(") == 6  # the function, its two repeats, and three callers

@@ -14,7 +14,8 @@ LOOKUP_INDEXES = {
     "student_states": [("student_id", "course_id")],
     "student_session_history": [("session_id",), ("student_id", "course_id", "started_at")],
     "course_content": [("course_id", "active")],
-    "questions_cache": [("course_id", "topic", "difficulty", "source_scope_key", "prompt_version", "used")],
+    "question_bank": [("course_id", "topic", "difficulty", "lecture_key", "version"), ("course_id", "question_hash")],
+    "seen_questions": [("student_id", "course_id", "topic")],
 }
 
 
@@ -27,6 +28,7 @@ async def ensure_indexes():
 
 
 async def ensure_questions_cache_ttl_index():
+    """questions_cache was replaced by question_bank. This lets its last questions expire."""
     global _questions_cache_ttl_index_ensured
 
     if _questions_cache_ttl_index_ensured or db is None:

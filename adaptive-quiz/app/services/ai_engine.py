@@ -436,12 +436,29 @@ VERIFY_QUESTIONS = os.getenv("VERIFY_QUESTIONS", "").strip().lower() not in {"0"
 CHECK_TIMEOUT_SECONDS = 10
 CHECK_MAX_TRIES = 2
 
+# Keyword rules cannot tell a question about another topic from one that only mentions it, for
+# example "pipeline" in a wrong option. The second model is asked about the topic instead.
+TOPIC_REASONS = {
+    "git_commit_quality_wrong_focus",
+    "git_ci_cd_topic_drift",
+    "git_topic_family_misalignment",
+}
 # Word and number counts cannot tell an invented fact from an ordinary example ("also",
 # "available", "99%"). When these are the only complaints, the second model decides.
-REASONS_LEFT_TO_CHECK = {"unsupported_numeric_detail", "too_many_out_of_source_specifics"}
+REASONS_LEFT_TO_CHECK = {"unsupported_numeric_detail", "too_many_out_of_source_specifics"} | TOPIC_REASONS
+# A question with these is correct but plainer than hoped. It waits, in case nothing better comes.
+STYLE_REASONS = {
+    "plain_recall_high_difficulty",
+    "too_direct_high_difficulty",
+    "slogan_recall_high_difficulty",
+    "generic_benefit_stem_high_difficulty",
+    "weak_distractors_high_difficulty",
+}
 
-# No new model is tried after this. The LMS stops waiting for a question at 120 seconds.
-GENERATION_TIME_LIMIT_SECONDS = 45
+# No new model is tried after this, or sooner when a usable question is already waiting.
+GENERATION_TIME_LIMIT_SECONDS = 25
+TIME_LIMIT_WITH_RESERVE_SECONDS = 12
+MODEL_TIMEOUT_SECONDS = 20
 CHECK_PROMPT = """
 You check quiz questions before students see them. Use ONLY the lecture text below.
 
@@ -449,12 +466,13 @@ Question: {question}
 {options}
 
 Work out the answer from the lecture text, then reply with ONLY this JSON:
-{{"answer": "A", "also_correct": [], "supported": true}}
+{{"answer": "A", "also_correct": [], "supported": true, "about_topic": true}}
 
 - "answer": the letter of the best option, or "none" if no option is right.
 - "also_correct": letters of other options a fair teacher would also have to accept.
   Leave it empty when the other options are wrong or clearly less accurate.
 - "supported": true if the lecture text contains what is needed to answer.
+- "about_topic": true if answering needs an understanding of "{topic}".
 
 Lecture text:
 {source_text}
@@ -4474,7 +4492,7 @@ def _check_models(author: tuple[str, str]) -> list[tuple[str, str]]:
     return sorted(available, key=lambda candidate: candidate == author)
 
 
-def _read_check(raw: str, correct_answer: str) -> str | None:
+def _read_check(raw: str, correct_answer: str, must_fit_topic: bool = False) -> str | None:
     """None when the question holds up, "" when the reply is unusable, else the problem."""
     try:
         reply = json.loads(_extract_json_object_text(raw) or raw)
@@ -4486,6 +4504,8 @@ def _read_check(raw: str, correct_answer: str) -> str | None:
         return ""
     if reply.get("supported") is False:
         return "not_supported_by_lecture"
+    if must_fit_topic and reply.get("about_topic") is not True:
+        return "about_another_topic"
     if answer != correct_answer:
         return "answer_key_disputed"
     if (others & {"A", "B", "C", "D"}) - {correct_answer}:
@@ -4498,6 +4518,7 @@ async def _question_problem(
     question: dict,
     source_text: str,
     author: tuple[str, str],
+    must_fit_topic: bool = False,
 ) -> str | None:
     """Have another model answer the question. Returns the problem, or None if usable.
 
@@ -4511,6 +4532,7 @@ async def _question_problem(
         question=question["question"],
         options="\n".join(f"{letter}) {text}" for letter, text in question["options"].items()),
         source_text=source_text,
+        topic=question.get("topic"),
     )
     for provider, model in _check_models(author)[:CHECK_MAX_TRIES]:
         try:
@@ -4522,7 +4544,7 @@ async def _question_problem(
             logger.info("[CHECK] No reply provider=%s model=%s error=%s", provider, model, _safe_exception_text(e))
             continue
 
-        problem = _read_check(raw, question["correct_answer"])
+        problem = _read_check(raw, question["correct_answer"], must_fit_topic)
         if problem == "":
             logger.info("[CHECK] Unusable reply provider=%s model=%s", provider, model)
             continue
@@ -4643,7 +4665,8 @@ async def _generate_question_once(
     started_at = time.monotonic() if started_at is None else started_at
 
     def _is_out_of_time() -> bool:
-        return time.monotonic() - started_at > GENERATION_TIME_LIMIT_SECONDS
+        limit = GENERATION_TIME_LIMIT_SECONDS if reserve_candidate is None else TIME_LIMIT_WITH_RESERVE_SECONDS
+        return time.monotonic() - started_at > limit
 
     def _metadata_payload(
         *,
@@ -4670,7 +4693,7 @@ async def _generate_question_once(
             payload["source"] = f"{provider}/{model}" if provider else model
         return payload
 
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=MODEL_TIMEOUT_SECONDS) as client:
         provider_order = _provider_order_for_generation(generation_profile)
         if generation_profile == "diagnostic":
             logger.info("[DIAG] Provider preference order active topic=%s order=%s", topic, provider_order)
@@ -4768,19 +4791,13 @@ async def _generate_question_once(
                         VERIFY_QUESTIONS
                         and bool(reasons)
                         and set(reasons) <= REASONS_LEFT_TO_CHECK
-                        and not _blocks_last_resort_accept_for_candidate(
-                            q, reasons, source_text=selected_context, course_id=course_id
-                        )
-                        and not (
-                            generation_profile == "git_challenge"
-                            and _git_challenge_safe_blocks_reserve_candidate(q, reasons, course_id)
-                        )
                     )
                     problem = None
                     if is_valid or left_to_check:
                         q = _shuffle_question_options(q)
                         problem = await _question_problem(
-                            client, q, selected_context, (provider_name, model)
+                            client, q, selected_context, (provider_name, model),
+                            must_fit_topic=bool(TOPIC_REASONS & set(reasons)),
                         )
                     # A question the rules doubted needs a real confirmation, not just no objection.
                     if is_valid or problem or (left_to_check and q["verified"]):
@@ -4795,7 +4812,7 @@ async def _generate_question_once(
                                 used_last_resort=False,
                                 provider=provider_name,
                                 model=model,
-                                validation_reasons_at_accept=[],
+                                validation_reasons_at_accept=reasons,
                             )
                         return q
                     else:
@@ -4823,11 +4840,20 @@ async def _generate_question_once(
                             generation_profile == "git_challenge"
                             and _git_challenge_soft_only_reserve_reasons(reasons)
                         )
+                        only_style_or_checkable = (
+                            VERIFY_QUESTIONS
+                            and not problem
+                            and set(reasons) <= REASONS_LEFT_TO_CHECK | STYLE_REASONS
+                        )
                         if (
                             core_valid
-                            and reserve_candidate is None
+                            and (
+                                reserve_candidate is None
+                                or len(reasons) < len(reserve_candidate["strict_reasons"])
+                            )
                             and (
                                 git_soft_reserve
+                                or only_style_or_checkable
                                 or (
                                     not _blocks_last_resort_accept_for_candidate(
                                         q,
@@ -4887,6 +4913,7 @@ async def _generate_question_once(
                             )
                         if (
                             brittle_policy["risky_generation"]
+                            and reserve_candidate is None
                             and brittle_validation_failures >= HARD_SHORT_SCOPE_VALIDATION_FAILURE_LIMIT
                             and not git_soft_validation
                         ):
@@ -5015,7 +5042,7 @@ async def _generate_question_once(
             generation_profile == "git_challenge"
             and _git_challenge_soft_only_reserve_reasons(reserve_candidate.get("strict_reasons", []))
         )
-        if brittle_policy["risky_generation"] and reserve_brittle_reasons and not git_soft_reserve:
+        if brittle_policy["risky_generation"] and reserve_brittle_reasons and not git_soft_reserve and not VERIFY_QUESTIONS:
             logger.warning(
                 "[LLM] Skipping last resort for hard-short-scope topic=%s difficulty=%s reasons=%s",
                 topic,
@@ -5063,6 +5090,7 @@ async def _generate_question_once(
                 question,
                 selected_context,
                 (reserve_candidate["provider"], reserve_candidate["model"]),
+                must_fit_topic=bool(TOPIC_REASONS & set(reserve_candidate["strict_reasons"])),
             )
         if problem:
             all_failures.append(f"[LLM] Last resort check failed problem={problem}")
@@ -5151,6 +5179,8 @@ async def generate_question_with_metadata(
             metadata["returned_difficulty"] = int(question.get("difficulty", current_difficulty))
             metadata["attempted_difficulties"] = attempted_difficulties[:]
             metadata["used_difficulty_fallback"] = current_difficulty != difficulty
+            question["accepted_via_last_resort"] = bool(metadata.get("used_last_resort"))
+            question["validation_reasons_at_accept"] = list(metadata.get("validation_reasons_at_accept") or [])
             return question, metadata
         except NoValidQuestionError as error:
             if not allow_internal_fallback:

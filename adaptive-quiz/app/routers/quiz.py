@@ -1,8 +1,8 @@
 from fastapi import APIRouter, HTTPException
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+import asyncio
 import hashlib
-import json
 import logging
 import time
 from bson import ObjectId
@@ -43,28 +43,24 @@ from app.services.ai_engine import (
     ensure_question_concept_focus,
     is_csen603_git_workflow_scope,
 )
+from app.services import question_bank
 from app.config import MASTERY_RULE
 from app.services.pdf_parser import extract_text_from_pdf_base64
 from app.db.mongodb import get_db
-import asyncio
 
 router = APIRouter(prefix="/api/quiz", tags=["quiz"])
-CACHE_PROMPT_VERSION = "quiz-cache-v9"  # v9: questions are checked before they are cached
-CACHE_UNUSED_TTL_DAYS = 14
-CACHE_USED_TTL_DAYS = 7
-DEFAULT_CACHE_TARGET = 1
-FOCUSED_FOLLOWUP_CACHE_TARGET = 2
-FOCUSED_FOLLOWUP_WAIT_SECONDS = 2.0
-FOCUSED_FOLLOWUP_WAIT_INTERVAL_SECONDS = 0.25
 SESSION_ORIGIN_STANDARD = "standard"
 SESSION_ORIGIN_FOLLOWUP = "followup"
 logger = logging.getLogger(__name__)
-_REPLENISH_IN_FLIGHT: set[str] = set()
-RECENT_QUESTION_HISTORY_LIMIT = 40
-RECENT_QUESTION_HISTORY_MAX_AGE = timedelta(days=14)
+# Questions being found or written, by learner and session. Open edX's web server gives up on a
+# request after about 60 seconds, so a slow question outlives the request that asked for it:
+# the reply says "still preparing", the page asks again, and it gets this same question.
+_QUESTION_WORK: dict[tuple, tuple[tuple, asyncio.Task]] = {}
+QUESTION_WORK_LIMIT = 500
+REPLY_WITHIN_SECONDS = 40
+STILL_PREPARING = {"success": False, "still_preparing": True}
 LIVE_DEDUPE_MAX_ATTEMPTS = 3
-LIVE_RETRY_TIME_LIMIT_SECONDS = 30  # after this, a similar question beats a longer wait
-CONCEPT_DEDUPE_CACHE_SCAN_LIMIT = 8
+LIVE_RETRY_TIME_LIMIT_SECONDS = 15  # after this, a similar question beats a longer wait
 CONCEPT_DEDUPE_SESSION_SCAN_LIMIT = 12
 CHALLENGE_READY_AVG_MASTERY = TARGET_BAND[0]
 CHALLENGE_NOT_READY_ERROR = "challenge_not_ready"
@@ -79,24 +75,8 @@ GIT_OPENING_CHALLENGE_SAFE_BUCKET_ORDER = (
     "branching_and_merging",
 )
 GIT_OPENING_CHALLENGE_MAX_LIVE_ATTEMPTS = 1
-GIT_CHALLENGE_LIVE_FIRST = True
 GIT_CHALLENGE_LIVE_PROVIDER_ATTEMPT_BUDGET = 6
-GIT_CHALLENGE_REPLENISH_CACHE = False
 GIT_CHALLENGE_CONCEPT_REPEAT_TOKEN = "local_vs_remote_repo"
-GIT_CHALLENGE_SAFE_ALLOWED_DVC_CONCEPTS = {
-    "distributed_vcs",
-    "full_local_copy",
-    "local_history",
-    "offline_work",
-}
-GIT_CHALLENGE_SAFE_BLOCKING_REASONS = {
-    "git_ci_cd_topic_drift",
-    "git_commit_quality_wrong_focus",
-    "git_topic_family_misalignment",
-    "git_branching_stem_too_elaborate",
-    "git_merge_conflict_logic_failure",
-    "git_visibility_push_vs_pull_confusion",
-}
 GIT_CHALLENGE_FRAGILE_FALLBACK_BUCKETS = {
     "commit_quality",
     "ci_cd_fundamentals",
@@ -120,32 +100,6 @@ RECOVERY_CONFIDENCE_TIME_THRESHOLDS_MS = {
 
 def _state_key(student_id: str, course_id: str) -> dict:
     return {"student_id": student_id, "course_id": course_id}
-
-
-def _normalize_source_text(source_text: str) -> str:
-    return " ".join((source_text or "").split())
-
-
-def _make_source_scope_key(source_text: str) -> str:
-    normalized_source = _normalize_source_text(source_text)
-    return hashlib.sha256(normalized_source.encode("utf-8")).hexdigest()[:16]
-
-
-def _make_question_hash(question: dict) -> str:
-    options = question.get("options", {}) or {}
-    sorted_options = {
-        key: options[key]
-        for key in sorted(options)
-    }
-    payload = {
-        "question": str(question.get("question", "")).strip(),
-        "options": sorted_options,
-        "correct_answer": str(question.get("correct_answer", "")).strip(),
-        "topic": str(question.get("topic", "")).strip(),
-        "difficulty": question.get("difficulty"),
-    }
-    serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
@@ -312,70 +266,11 @@ async def _find_latest_resumable_session(student_id: str, course_id: str) -> tup
     return None, None
 
 
-def _prune_recent_question_history(history: list[dict] | None) -> list[dict]:
-    if not isinstance(history, list):
-        return []
-
-    cutoff = datetime.now(timezone.utc) - RECENT_QUESTION_HISTORY_MAX_AGE
-    pruned: list[dict] = []
-
-    for entry in history:
-        if not isinstance(entry, dict):
-            continue
-
-        question_hash = str(entry.get("question_hash", "")).strip()
-        course_id = str(entry.get("course_id", "")).strip()
-        seen_at = _parse_iso_datetime(entry.get("seen_at"))
-
-        if not question_hash or not course_id or seen_at is None or seen_at < cutoff:
-            continue
-
-        difficulty = entry.get("difficulty")
-        try:
-            difficulty = int(difficulty)
-        except (TypeError, ValueError):
-            difficulty = None
-
-        pruned.append({
-            "question_hash": question_hash,
-            "course_id": course_id,
-            "topic": str(entry.get("topic", "")).strip(),
-            "difficulty": difficulty,
-            "source_scope_key": str(entry.get("source_scope_key", "")).strip(),
-            "prompt_version": str(entry.get("prompt_version", "")).strip(),
-            "concept_focus": _normalized_concept_focus(entry.get("concept_focus")),
-            "question_family": _normalized_question_family(entry.get("question_family")),
-            "session_id": str(entry.get("session_id", "")).strip(),
-            "seen_at": seen_at.isoformat(),
-        })
-
-    pruned.sort(key=lambda item: item["seen_at"], reverse=True)
-    return pruned[:RECENT_QUESTION_HISTORY_LIMIT]
-
-
-def _recent_seen_hashes_for_course(history: list[dict], course_id: str) -> list[str]:
-    hashes: list[str] = []
-    seen: set[str] = set()
-
-    for entry in history:
-        if entry.get("course_id") != course_id:
-            continue
-
-        question_hash = str(entry.get("question_hash", "")).strip()
-        if not question_hash or question_hash in seen:
-            continue
-
-        seen.add(question_hash)
-        hashes.append(question_hash)
-
-    return hashes
-
-
 def _question_hash_for_tracking(question: dict) -> str:
     question_hash = str(question.get("question_hash", "")).strip()
     if question_hash:
         return question_hash
-    return _make_question_hash(question)
+    return question_bank.question_hash(question)
 
 
 def _hash_preview(question_hash: str) -> str:
@@ -454,14 +349,6 @@ def _is_git_challenge_scope(course_id: str, source_text: str, mode: str | None) 
 
 def _git_challenge_safe_generation_difficulty(topic: str, difficulty: int) -> int:
     return min(int(difficulty), 4)
-
-
-def _git_challenge_safe_cache_difficulty(topic: str, difficulty: int) -> int:
-    return min(int(difficulty), 4)
-
-
-def _git_challenge_safe_candidate_allows_d5(candidate_topic_bucket: str | None, candidate_difficulty: int) -> bool:
-    return candidate_difficulty <= 4
 
 
 def _git_challenge_opening_topic_candidates(
@@ -877,32 +764,6 @@ def _apply_git_challenge_opening_guard(
     return guarded_topics, guarded_difficulty
 
 
-async def _update_session_opening_plan(
-    *,
-    state: dict,
-    session_id: str,
-    opening_topic: str,
-    opening_difficulty: int,
-) -> None:
-    session_topics = _dedupe_keep_order(state.get("session_topics") or [])
-    if opening_topic:
-        session_topics = [opening_topic] + [topic for topic in session_topics if topic != opening_topic]
-    state["session_topics"] = session_topics
-    state["current_difficulty"] = opening_difficulty
-
-    db = get_db()
-    await db.student_session_history.update_one(
-        {"session_id": session_id},
-        {
-            "$set": {
-                "session_topics": session_topics,
-                "start_difficulty": opening_difficulty,
-                "end_difficulty": opening_difficulty,
-            }
-        },
-    )
-
-
 def _git_recent_local_remote_repeat(
     recent_concepts: list[str] | None,
     recent_families: list[str] | None,
@@ -985,94 +846,6 @@ def _apply_git_challenge_runtime_guard(
         return topic, 4
 
     return topic, guarded_difficulty
-
-
-def _cache_validation_reasons(candidate: dict) -> list[str]:
-    value = candidate.get("validation_reasons_at_accept")
-    if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
-    if isinstance(value, str) and value.strip():
-        return [part.strip() for part in value.split(",") if part.strip()]
-    return []
-
-
-def _git_cache_candidate_block_reason(
-    candidate: dict,
-    *,
-    topic: str,
-    difficulty: int,
-    course_id: str,
-    mode: str | None,
-    recent_concepts: list[str] | None = None,
-    recent_families: list[str] | None = None,
-) -> str | None:
-    if str(mode or "").strip().lower() != "challenge":
-        return None
-
-    candidate_topic_bucket = _git_topic_bucket(str(candidate.get("topic") or topic))
-    candidate_difficulty = int(candidate.get("difficulty", difficulty) or difficulty)
-    concept_focus = _question_concept_focus(candidate)
-    question_family = _question_family(candidate, course_id=course_id)
-    validation_reasons = _cache_validation_reasons(candidate)
-    local_remote_repeat = _git_recent_local_remote_repeat(recent_concepts, recent_families)
-    has_last_resort_metadata = "accepted_via_last_resort" in candidate
-
-    if not _git_challenge_safe_candidate_allows_d5(candidate_topic_bucket, candidate_difficulty):
-        return "git_challenge_safe_d5_blocked"
-    if candidate.get("accepted_via_last_resort") is True:
-        return "accepted_via_last_resort"
-    if "weak_distractors_high_difficulty" in validation_reasons and candidate_difficulty >= 4:
-        return "weak_distractors_high_difficulty"
-    if any(reason in GIT_CHALLENGE_SAFE_BLOCKING_REASONS for reason in validation_reasons):
-        return "git_challenge_safe_validation_block"
-    if (
-        "too_many_out_of_source_specifics" in validation_reasons
-        and candidate_topic_bucket in {"distributed_vcs", "commit_quality", "ci_cd_fundamentals", "merge_conflicts", "branching_and_merging"}
-    ):
-        return "git_challenge_fragile_out_of_source"
-    if not concept_focus or not question_family:
-        return "missing_concept_or_family_metadata"
-    if candidate_topic_bucket in {"distributed_vcs", "commit_quality", "ci_cd_fundamentals", "branching_and_merging", "local_vs_remote"} and not has_last_resort_metadata:
-        return "missing_acceptance_metadata"
-
-    if candidate_topic_bucket == "commit_quality" and question_family != "commit_message_quality":
-        return "commit_quality_wrong_family"
-
-    if candidate_topic_bucket == "distributed_vcs":
-        if concept_focus not in GIT_CHALLENGE_SAFE_ALLOWED_DVC_CONCEPTS:
-            return "distributed_vcs_wrong_concept"
-        if question_family not in {"distributed_vcs", "local_vs_remote_repo", "clone_first_checkout"}:
-            return "distributed_vcs_wrong_family"
-
-    if candidate_topic_bucket == "ci_cd_fundamentals":
-        if question_family not in {"ci_build_per_commit", "delivery_vs_deployment"}:
-            return "ci_cd_wrong_family"
-        if any(
-            reason in validation_reasons
-            for reason in (
-                "generic_benefit_stem_high_difficulty",
-                "slogan_recall_high_difficulty",
-                "plain_recall_high_difficulty",
-                "too_direct_high_difficulty",
-            )
-        ):
-            return "ci_cd_unstable_style"
-
-    if candidate_topic_bucket == "branching_and_merging":
-        if question_family not in {"branch_isolation", "branch_vs_trunk", "merge_commit_graph", "merge_conflict_resolution"}:
-            return "branching_wrong_family"
-        if "git_branching_stem_too_elaborate" in validation_reasons:
-            return "branching_stem_too_elaborate"
-
-    if candidate_topic_bucket == "git_workflow_basics" and local_remote_repeat:
-        if concept_focus == GIT_CHALLENGE_CONCEPT_REPEAT_TOKEN or question_family == GIT_CHALLENGE_CONCEPT_REPEAT_TOKEN:
-            return "git_workflow_basics_local_remote_repeat"
-
-    if candidate_topic_bucket == "local_vs_remote" and local_remote_repeat and candidate_difficulty >= 5:
-        if concept_focus == GIT_CHALLENGE_CONCEPT_REPEAT_TOKEN or question_family == GIT_CHALLENGE_CONCEPT_REPEAT_TOKEN:
-            return "local_remote_repeat_at_d5"
-
-    return None
 
 
 def _concept_dedupe_policy(
@@ -1251,73 +1024,6 @@ async def _load_active_session_doc(
     return None
 
 
-def _cache_unused_expires_at(now: datetime) -> datetime:
-    return now + timedelta(days=CACHE_UNUSED_TTL_DAYS)
-
-
-def _cache_used_expires_at(now: datetime) -> datetime:
-    return now + timedelta(days=CACHE_USED_TTL_DAYS)
-
-
-def _prepare_recent_question_history(state: dict) -> list[dict]:
-    history = _prune_recent_question_history(state.get("recent_question_history", []))
-    state["recent_question_history"] = history
-    return history
-
-
-def _recent_seen_hashes_from_state(state: dict, course_id: str) -> list[str]:
-    history = _prepare_recent_question_history(state)
-    hashes = _recent_seen_hashes_for_course(history, course_id)
-    logger.info("[DEDUPE] Recent hashes course=%s count=%s", course_id, len(hashes))
-    return hashes
-
-
-def _record_seen_question(
-    state: dict,
-    question: dict,
-    course_id: str,
-    topic: str,
-    difficulty: int,
-    source_scope_key: str,
-    prompt_version: str,
-    session_id: str | None = None,
-) -> str:
-    question_hash = _question_hash_for_tracking(question)
-    history = _prepare_recent_question_history(state)
-    now_iso = datetime.now(timezone.utc).isoformat()
-    concept_focus = _question_concept_focus(question)
-    question_family = _question_family(question, course_id=course_id)
-
-    history = [
-        entry for entry in history
-        if not (
-            entry.get("course_id") == course_id
-            and entry.get("question_hash") == question_hash
-        )
-    ]
-
-    history.insert(0, {
-        "question_hash": question_hash,
-        "course_id": course_id,
-        "topic": topic,
-        "difficulty": int(difficulty),
-        "source_scope_key": source_scope_key,
-        "prompt_version": prompt_version,
-        "concept_focus": concept_focus or "",
-        "question_family": question_family or "",
-        "session_id": str(session_id or "").strip(),
-        "seen_at": now_iso,
-    })
-    state["recent_question_history"] = _prune_recent_question_history(history)
-    logger.info(
-        "[DEDUPE] Recorded seen question course=%s topic=%s hash=%s",
-        course_id,
-        topic,
-        _hash_preview(question_hash),
-    )
-    return question_hash
-
-
 async def _generate_question_with_soft_dedupe(
     topic: str,
     difficulty: int,
@@ -1469,22 +1175,6 @@ async def _generate_question_with_soft_dedupe(
     raise RuntimeError("Soft dedupe generation exhausted unexpectedly.")
 
 
-def _cache_bucket_key(
-    topic: str,
-    difficulty: int,
-    course_id: str,
-    source_scope_key: str,
-    prompt_version: str,
-) -> str:
-    return "|".join([
-        course_id,
-        topic,
-        str(difficulty),
-        source_scope_key,
-        prompt_version,
-    ])
-
-
 def _normalize_session_origin(session_origin: str | None) -> str:
     normalized = str(session_origin or "").strip().lower()
     if normalized == SESSION_ORIGIN_FOLLOWUP:
@@ -1583,64 +1273,13 @@ async def _select_worked_example_question(
     difficulty: int,
     source_text: str,
 ) -> tuple[dict, str]:
-    source_scope_key = state.get("current_source_scope_key") or _make_source_scope_key(source_text)
-    prompt_version = state.get("current_cache_prompt_version") or CACHE_PROMPT_VERSION
-    recent_hashes = _recent_seen_hashes_from_state(state, course_id)
     example_difficulty = max(1, int(difficulty) - 1)
-    cache_target = _cache_target_for_state(state, topic, example_difficulty)
-
-    cached = await _get_cached_question(
+    question, source = await _bank_or_new_question(
+        state=state,
+        course_id=course_id,
         topic=topic,
         difficulty=example_difficulty,
-        course_id=course_id,
-        source_scope_key=source_scope_key,
-        prompt_version=prompt_version,
-        excluded_hashes=recent_hashes,
-    )
-    if cached:
-        asyncio.create_task(
-            _replenish_cache(
-                topic=topic,
-                difficulty=example_difficulty,
-                course_id=course_id,
-                source_text=source_text,
-                source_scope_key=source_scope_key,
-                prompt_version=prompt_version,
-                target=cache_target,
-            )
-        )
-        question = cached
-        source = "cache_reuse"
-    else:
-        question = await _generate_question_with_soft_dedupe(
-            topic=topic,
-            difficulty=example_difficulty,
-            source_text=source_text,
-            course_id=course_id,
-            recent_hashes=recent_hashes,
-        )
-        generated_difficulty = int(question.get("difficulty", example_difficulty) or example_difficulty)
-        asyncio.create_task(
-            _replenish_cache(
-                topic=topic,
-                difficulty=generated_difficulty,
-                course_id=course_id,
-                source_text=source_text,
-                source_scope_key=source_scope_key,
-                prompt_version=prompt_version,
-                target=_cache_target_for_state(state, topic, generated_difficulty),
-            )
-        )
-        source = "generated"
-
-    _record_seen_question(
-        state=state,
-        question=question,
-        course_id=course_id,
-        topic=str(question.get("topic", topic)),
-        difficulty=int(question.get("difficulty", example_difficulty)),
-        source_scope_key=source_scope_key,
-        prompt_version=prompt_version,
+        source_text=source_text,
     )
     return question, source
 
@@ -1652,16 +1291,12 @@ async def _generate_recovery_practice_question(
     req: RecoveryStartRequest,
 ) -> tuple[dict, int]:
     recovery_difficulty = max(1, int(offer.get("difficulty", req.difficulty)) - 1)
-    source_scope_key = state.get("current_source_scope_key") or _make_source_scope_key(req.source_text)
-    prompt_version = state.get("current_cache_prompt_version") or CACHE_PROMPT_VERSION
-    recent_hashes = _recent_seen_hashes_from_state(state, req.course_id)
-
-    question = await _generate_question_with_soft_dedupe(
+    question, _ = await _bank_or_new_question(
+        state=state,
+        course_id=req.course_id,
         topic=req.topic,
         difficulty=recovery_difficulty,
         source_text=req.source_text,
-        course_id=req.course_id,
-        recent_hashes=recent_hashes,
     )
 
     generated_difficulty = min(
@@ -1675,15 +1310,6 @@ async def _generate_recovery_practice_question(
     question["recovery_intro_title"] = "Guided recovery practice"
     question["recovery_intro_text"] = "You’ve seen a solved example. Now try one yourself on the same topic."
 
-    _record_seen_question(
-        state=state,
-        question=question,
-        course_id=req.course_id,
-        topic=req.topic,
-        difficulty=generated_difficulty,
-        source_scope_key=source_scope_key,
-        prompt_version=prompt_version,
-    )
     return question, generated_difficulty
 
 
@@ -1840,36 +1466,6 @@ def _is_focused_followup_session(
     )
 
 
-def _state_is_focused_followup(state: dict) -> bool:
-    return bool(state.get("current_is_focused_followup"))
-
-
-def _cache_target_for_state(state: dict, topic: str, difficulty: int) -> int:
-    if _state_is_focused_followup(state):
-        logger.info(
-            "[FOLLOWUP] Focused hot bucket target=%s topic=%s difficulty=%s",
-            FOCUSED_FOLLOWUP_CACHE_TARGET,
-            topic,
-            difficulty,
-        )
-        return FOCUSED_FOLLOWUP_CACHE_TARGET
-
-    return DEFAULT_CACHE_TARGET
-
-
-def _git_challenge_bank_target(topic: str) -> int:
-    target_map = {
-        "local_vs_remote": 2,
-        "git_workflow_basics": 2,
-        "distributed_vcs": 2,
-        "commit_quality": 1,
-        "ci_cd_fundamentals": 1,
-        "merge_conflicts": 1,
-        "branching_and_merging": 1,
-    }
-    return target_map.get(_git_topic_bucket(topic), DEFAULT_CACHE_TARGET)
-
-
 def _git_challenge_next_question_position(session_doc: dict | None) -> int:
     try:
         answered = int((session_doc or {}).get("questions_answered", 0) or 0)
@@ -1877,61 +1473,6 @@ def _git_challenge_next_question_position(session_doc: dict | None) -> int:
         answered = 0
     return answered + 1
 
-
-def _git_challenge_blocks_early_last_resort(question_position: int) -> bool:
-    return question_position <= 3
-
-
-def _git_challenge_live_model_attempt_budget(topic: str) -> int:
-    return GIT_CHALLENGE_LIVE_PROVIDER_ATTEMPT_BUDGET
-
-
-def _effective_cache_target(
-    state: dict,
-    topic: str,
-    difficulty: int,
-    *,
-    git_challenge_safe_mode: bool,
-) -> int:
-    base_target = _cache_target_for_state(state, topic, difficulty)
-    if not git_challenge_safe_mode:
-        return base_target
-    return max(base_target, _git_challenge_bank_target(topic))
-
-
-async def _wait_for_replenished_cache(
-    topic: str,
-    difficulty: int,
-    course_id: str,
-    source_scope_key: str,
-    prompt_version: str,
-) -> bool:
-    bucket_key = _cache_bucket_key(
-        topic=topic,
-        difficulty=difficulty,
-        course_id=course_id,
-        source_scope_key=source_scope_key,
-        prompt_version=prompt_version,
-    )
-    if bucket_key not in _REPLENISH_IN_FLIGHT:
-        return False
-
-    logger.info(
-        "[FOLLOWUP] Waiting for inflight replenish topic=%s difficulty=%s",
-        topic,
-        difficulty,
-    )
-
-    attempts = max(
-        1,
-        int(FOCUSED_FOLLOWUP_WAIT_SECONDS / FOCUSED_FOLLOWUP_WAIT_INTERVAL_SECONDS),
-    )
-    for _ in range(attempts):
-        await asyncio.sleep(FOCUSED_FOLLOWUP_WAIT_INTERVAL_SECONDS)
-        if bucket_key not in _REPLENISH_IN_FLIGHT:
-            break
-
-    return True
 
 def _mastery_label(mastery: float) -> str:
     if mastery < 0.30:
@@ -3385,332 +2926,280 @@ async def _build_mistake_journal(student_id: str, course_id: str) -> list[dict]:
     groups.sort(key=lambda group: int(group.get("mistake_count", 0)), reverse=True)
     return groups
 
-async def _get_cached_question(
+async def _bank_question(
+    *,
+    student_id: str,
+    course_id: str,
     topic: str,
     difficulty: int,
-    course_id: str,
-    source_scope_key: str,
-    prompt_version: str,
-    excluded_hashes: list[str] | None = None,
+    source_text: str,
     recent_concepts: list[str] | None = None,
     recent_families: list[str] | None = None,
     target_questions: int | None = None,
     mode: str | None = None,
     git_workflow_scope: bool = False,
-    allow_relaxed_fallback: bool = True,
+    clean_only: bool = False,
 ) -> dict | None:
-    db = get_db()
-    now = datetime.now(timezone.utc)
-    used_at = now.isoformat()
-    expires_at = _cache_used_expires_at(now)
-
-    async def _claim(query: dict, extra_updates: dict | None = None) -> dict | None:
-        update_set = {"used": True, "used_at": used_at, "expires_at": expires_at}
-        if extra_updates:
-            update_set.update(extra_updates)
-        return await db.questions_cache.find_one_and_update(
-            query,
-            {"$set": update_set},
-            sort=[("generated_at", -1)],
-        )
-
-    async def _claim_specific(doc: dict, concept_focus: str | None = None) -> dict | None:
-        question = await _claim(
-            {"_id": doc["_id"], "used": False},
-            extra_updates={
-                key: value
-                for key, value in {
-                    "concept_focus": concept_focus if concept_focus and not doc.get("concept_focus") else None,
-                    "question_family": _question_family(doc, course_id=course_id) if git_workflow_scope and not doc.get("question_family") else None,
-                }.items()
-                if value is not None
-            } or None,
-        )
-        if question and concept_focus and not question.get("concept_focus"):
-            question["concept_focus"] = concept_focus
-        if question and git_workflow_scope and not question.get("question_family"):
-            question["question_family"] = _question_family(doc, course_id=course_id)
+    """A checked question this learner has never been shown, or None."""
+    lecture_text = await question_bank.lecture_text_for(course_id, topic, source_text)
+    for question in await question_bank.candidates(
+        student_id=student_id,
+        course_id=course_id,
+        topic=topic,
+        difficulty=difficulty,
+        lecture_text=lecture_text,
+        clean_only=clean_only,
+    ):
+        if _concept_repeats_too_soon(
+            _question_concept_focus(question),
+            recent_concepts or [],
+            target_questions=target_questions,
+            mode=mode,
+        ):
+            continue
+        if git_workflow_scope and _question_family_repeats_too_soon(
+            _question_family(question, course_id=course_id),
+            recent_families or [],
+            target_questions=target_questions,
+            mode=mode,
+        ):
+            continue
+        logger.info("[BANK] Reused topic=%s difficulty=%s", topic, difficulty)
         return question
 
-    base_query = {
-        "topic": topic,
-        "difficulty": difficulty,
-        "course_id": course_id,
-        "source_scope_key": source_scope_key,
-        "prompt_version": prompt_version,
-        "used": False,
-    }
+    logger.info("[BANK] Nothing new for this learner topic=%s difficulty=%s", topic, difficulty)
+    return None
 
-    question = None
-    git_challenge_mode = git_workflow_scope and str(mode or "").strip().lower() == "challenge"
-    normalized_recent_concepts = [
-        _normalized_concept_focus(value)
-        for value in (recent_concepts or [])
-        if _normalized_concept_focus(value)
-    ]
-    normalized_recent_families = [
-        _normalized_question_family(value)
-        for value in (recent_families or [])
-        if _normalized_question_family(value)
-    ]
 
-    if normalized_recent_concepts or (git_workflow_scope and normalized_recent_families) or git_challenge_mode:
-        preferred_query = dict(base_query)
-        if excluded_hashes:
-            preferred_query["question_hash"] = {"$nin": excluded_hashes}
-
-        candidates = await db.questions_cache.find(preferred_query).sort(
-            "generated_at",
-            -1,
-        ).to_list(length=CONCEPT_DEDUPE_CACHE_SCAN_LIMIT)
-
-        for candidate in candidates:
-            block_reason = _git_cache_candidate_block_reason(
-                candidate,
-                topic=topic,
-                difficulty=difficulty,
-                course_id=course_id,
-                mode=mode,
-                recent_concepts=normalized_recent_concepts,
-                recent_families=normalized_recent_families,
-            ) if git_challenge_mode else None
-            if block_reason:
-                logger.info(
-                    "[CACHE] Git candidate blocked course=%s topic=%s difficulty=%s reason=%s",
-                    course_id,
-                    topic,
-                    difficulty,
-                    block_reason,
-                )
-                continue
-
-            concept_focus = _question_concept_focus(candidate)
-            question_family = _question_family(candidate, course_id=course_id)
-            if _concept_repeats_too_soon(
-                concept_focus,
-                normalized_recent_concepts,
-                target_questions=target_questions,
-                mode=mode,
-            ):
-                logger.info(
-                    "[CONCEPT] Cache candidate skipped course=%s topic=%s difficulty=%s concept=%s",
-                    course_id,
-                    topic,
-                    difficulty,
-                    concept_focus,
-                )
-                continue
-
-            if git_workflow_scope and _question_family_repeats_too_soon(
-                question_family,
-                normalized_recent_families,
-                target_questions=target_questions,
-                mode=mode,
-            ):
-                logger.info(
-                    "[FAMILY] Cache candidate skipped course=%s topic=%s difficulty=%s family=%s",
-                    course_id,
-                    topic,
-                    difficulty,
-                    question_family,
-                )
-                continue
-
-            question = await _claim_specific(candidate, concept_focus)
-            if question:
-                logger.info(
-                    "[CONCEPT] Cache preferred concept course=%s topic=%s difficulty=%s concept=%s family=%s",
-                    course_id,
-                    topic,
-                    difficulty,
-                    concept_focus or "unknown",
-                    question_family or "unknown",
-                )
-                break
-
-    if excluded_hashes:
-        if question is None and not git_challenge_mode:
-            question = await _claim({
-                **base_query,
-                "question_hash": {"$nin": excluded_hashes},
-            })
-        if question:
-            logger.info(
-                "[DEDUPE] Cache preferred course=%s topic=%s difficulty=%s",
-                course_id,
-                topic,
-                difficulty,
-            )
-        elif allow_relaxed_fallback and not git_challenge_mode:
-            question = await _claim(base_query)
-            if question:
-                logger.info(
-                    "[DEDUPE] Cache relaxed course=%s topic=%s difficulty=%s",
-                    course_id,
-                    topic,
-                    difficulty,
-                )
-    elif not git_challenge_mode:
-        question = await _claim(base_query)
-
-    if question:
-        question = ensure_question_concept_focus(question, course_id=course_id)
-        question["used"] = True
-        question["used_at"] = used_at
-        question["expires_at"] = expires_at
-        logger.info(
-            "[CACHE] TTL set used topic=%s difficulty=%s expires_at=%s",
-            topic,
-            difficulty,
-            expires_at.isoformat(),
-        )
-        logger.info(
-            "[CACHE] Hit topic=%s difficulty=%s prompt_version=%s",
-            topic, difficulty, prompt_version
-        )
-        question.pop("_id", None)
-    elif git_challenge_mode and difficulty >= 5:
-        fallback_difficulty = _git_challenge_safe_cache_difficulty(topic, difficulty)
-        if fallback_difficulty != difficulty:
-            logger.info(
-                "[CACHE] Git challenge-safe cache fallback topic=%s difficulty=%s->%s",
-                topic,
-                difficulty,
-                fallback_difficulty,
-            )
-            return await _get_cached_question(
-                topic=topic,
-                difficulty=fallback_difficulty,
-                course_id=course_id,
-                source_scope_key=source_scope_key,
-                prompt_version=prompt_version,
-                excluded_hashes=excluded_hashes,
-                recent_concepts=recent_concepts,
-                recent_families=recent_families,
-                target_questions=target_questions,
-                mode=mode,
-                git_workflow_scope=git_workflow_scope,
-                allow_relaxed_fallback=allow_relaxed_fallback,
-            )
+async def _write_question(
+    *,
+    student_id: str,
+    course_id: str,
+    topic: str,
+    source_text: str,
+    **options,
+) -> dict:
+    """Ask the AI for a new question and keep it in the bank."""
+    lecture_text = await question_bank.lecture_text_for(course_id, topic, source_text)
+    question = await _generate_question_with_soft_dedupe(
+        topic=topic,
+        source_text=lecture_text,
+        course_id=course_id,
+        recent_hashes=list(await question_bank.seen_hashes(student_id, course_id, topic)),
+        **options,
+    )
+    is_kept = await question_bank.add(question, course_id=course_id, lecture_text=lecture_text)
+    logger.info("[BANK] %s topic=%s difficulty=%s", "Added" if is_kept else "Not added", topic, question.get("difficulty"))
     return question
 
 
-async def _replenish_cache(
+async def _bank_or_new_question(
+    *,
+    state: dict,
+    course_id: str,
     topic: str,
     difficulty: int,
-    course_id: str,
     source_text: str,
-    source_scope_key: str,
-    prompt_version: str,
-    target: int = DEFAULT_CACHE_TARGET,
-    mode: str | None = None,
-    git_workflow_scope: bool = False,
-):
-    bucket_key = _cache_bucket_key(
-        topic=topic,
-        difficulty=difficulty,
-        course_id=course_id,
-        source_scope_key=source_scope_key,
-        prompt_version=prompt_version,
-    )
-    if bucket_key in _REPLENISH_IN_FLIGHT:
-        logger.info(
-            "[CACHE] Replenish skipped inflight topic=%s difficulty=%s",
-            topic, difficulty
-        )
-        return
+) -> tuple[dict, str]:
+    """One more question on a topic, for guided steps and similar questions."""
+    request = {
+        "student_id": state["student_id"],
+        "course_id": course_id,
+        "topic": topic,
+        "difficulty": difficulty,
+        "source_text": source_text,
+    }
+    question = await _bank_question(**request)
+    source = "bank" if question else "generated"
+    if question is None:
+        try:
+            question = await _write_question(**request)
+        except ValueError:
+            question = await question_bank.closest(
+                student_id=state["student_id"], course_id=course_id, topics=[topic],
+                difficulty=difficulty, source_text=source_text)
+            if question is None:
+                raise
+            source = "bank"
+    await question_bank.mark_seen(question, student_id=state["student_id"], course_id=course_id)
+    return question, source
 
-    _REPLENISH_IN_FLIGHT.add(bucket_key)
-    db = get_db()
-    git_challenge_safe_mode = git_workflow_scope and _is_git_challenge_scope(course_id, source_text, mode)
-    generation_difficulty = min(int(difficulty), 4) if git_challenge_safe_mode else int(difficulty)
+
+def _question_request(
+    *,
+    student_id: str,
+    course_id: str,
+    topic: str,
+    source_text: str,
+    session_doc: dict | None,
+    mode: str,
+    target_questions: int,
+) -> dict:
+    """What every question of this session has in common, including what came just before."""
+    question_log = (session_doc or {}).get("question_log") or []
+    git_workflow_scope = is_csen603_git_workflow_scope(course_id, topic, source_text)
+    return {
+        "student_id": student_id,
+        "course_id": course_id,
+        "source_text": source_text,
+        "recent_concepts": _recent_concept_focuses_from_question_log(question_log),
+        "recent_families": (
+            _recent_question_families_from_question_log(question_log, course_id=course_id)
+            if git_workflow_scope else []
+        ),
+        "target_questions": target_questions,
+        "mode": mode,
+        "git_workflow_scope": git_workflow_scope,
+    }
+
+
+def _question_work(slot: tuple, request: tuple, work) -> asyncio.Task:
+    """The running or finished job for this request. A failed one is started again."""
+    known_request, task = _QUESTION_WORK.get(slot) or (None, None)
+    has_failed = task is not None and task.done() and (task.cancelled() or task.exception() is not None)
+    if known_request == request and not has_failed:
+        return task
+
+    async def run():
+        try:
+            return await work()
+        except Exception as error:
+            logger.warning("[NEXT] No question request=%s error=%s", request, str(error)[:300])
+            raise
+
+    task = asyncio.create_task(run())
+    # Reading the error here keeps Python from reporting it again when nobody asks for the result.
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    _QUESTION_WORK.pop(slot, None)
+    _QUESTION_WORK[slot] = (request, task)
+    if len(_QUESTION_WORK) > QUESTION_WORK_LIMIT:  # sessions that were left unfinished
+        _QUESTION_WORK.pop(next(iter(_QUESTION_WORK)))
+    return task
+
+
+async def _question_or_wait(task: asyncio.Task) -> dict:
+    """The finished question, or STILL_PREPARING when it needs more time than a request has."""
+    await asyncio.wait({task}, timeout=REPLY_WITHIN_SECONDS)
+    if not task.done():
+        return dict(STILL_PREPARING)
     try:
-        count = await db.questions_cache.count_documents({
-            "topic": topic,
-            "difficulty": difficulty,
-            "course_id": course_id,
-            "source_scope_key": source_scope_key,
-            "prompt_version": prompt_version,
-            "used": False
-        })
-        needed = max(0, target - count)
+        return dict(task.result())
+    except ValueError as error:
+        raise HTTPException(status_code=503, detail=str(error))
 
-        logger.info(
-            "[CACHE] Replenish start topic=%s difficulty=%s current_unused=%s target=%s needed=%s",
-            topic, difficulty, count, target, needed
+
+async def _next_session_question(
+    *,
+    student_id: str,
+    course_id: str,
+    session_doc: dict | None,
+    topic: str,
+    difficulty: int,
+    source_text: str,
+    mode: str,
+    target_questions: int,
+) -> dict:
+    """The next question for a session: from the bank, or new, or the closest one the bank has."""
+    question_log = (session_doc or {}).get("question_log") or []
+    session_topics = (session_doc or {}).get("session_topics") or [topic]
+    request = _question_request(
+        student_id=student_id,
+        course_id=course_id,
+        topic=topic,
+        source_text=source_text,
+        session_doc=session_doc,
+        mode=mode,
+        target_questions=target_questions,
+    )
+    git_challenge = _is_git_challenge_scope(course_id, source_text, mode)
+    topic, difficulty = _apply_git_challenge_runtime_guard(
+        topic=topic,
+        difficulty=int(difficulty),
+        course_id=course_id,
+        source_text=source_text,
+        mode=mode,
+        recent_concepts=request["recent_concepts"],
+        recent_families=request["recent_families"],
+        session_topics=session_topics,
+        question_log=question_log,
+    )
+
+    async def write(new_topic: str, new_difficulty: int, allow_dedupe_relaxation: bool = True) -> dict | None:
+        logger.info("[NEXT] Writing topic=%s difficulty=%s", new_topic, new_difficulty)
+        try:
+            return await _write_question(
+                **request,
+                topic=new_topic,
+                difficulty=new_difficulty,
+                max_live_attempts=GIT_OPENING_CHALLENGE_MAX_LIVE_ATTEMPTS if git_challenge else None,
+                max_provider_model_attempts=GIT_CHALLENGE_LIVE_PROVIDER_ATTEMPT_BUDGET if git_challenge else None,
+                allow_dedupe_relaxation=allow_dedupe_relaxation,
+                question_position=_git_challenge_next_question_position(session_doc),
+            )
+        except ValueError as error:
+            logger.warning("[NEXT] Not written topic=%s difficulty=%s error=%s", new_topic, new_difficulty, str(error)[:200])
+            return None
+
+    async def from_another_git_topic() -> dict | None:
+        for other_topic in _git_challenge_fallback_topics(session_topics, topic, source_text, question_log):
+            question = await write(other_topic, min(difficulty, 4), False)
+            if question:
+                return question
+        return await write(topic, 3)
+
+    async def from_git_template() -> dict | None:
+        try:
+            return build_git_template_fallback_question(
+                topic,
+                difficulty,
+                source_text=source_text,
+                session_topics=session_topics,
+                excluded_hashes=list(await question_bank.seen_hashes(student_id, course_id, topic)),
+            )
+        except ValueError:
+            return None
+
+    question = (
+        await _bank_question(topic=topic, difficulty=difficulty, **request)
+        or await write(topic, difficulty, not git_challenge)
+        or await question_bank.closest(
+            student_id=student_id,
+            course_id=course_id,
+            topics=_dedupe_keep_order([topic, *session_topics]),
+            difficulty=difficulty,
+            source_text=source_text,
+        )
+    )
+    if question is None and git_challenge:
+        question = await from_another_git_topic() or await from_git_template()
+    if question is None:
+        raise ValueError("No AI could write a usable question just now.")
+
+    await question_bank.mark_seen(question, student_id=student_id, course_id=course_id)
+    logger.info("[NEXT] Ready topic=%s difficulty=%s", question.get("topic"), question.get("difficulty"))
+    return question
+
+
+def _prepare_next_question(*, student_id: str, course_id: str, session_doc: dict, topic: str, difficulty: int) -> None:
+    """Start on the next question now, while the learner reads the feedback."""
+    async def work() -> dict:
+        scope = await _resolve_content_scope(course_id, session_doc.get("selected_content_ids"))
+        return await _next_session_question(
+            student_id=student_id,
+            course_id=course_id,
+            session_doc=session_doc,
+            topic=topic,
+            difficulty=difficulty,
+            source_text=scope["source_text"],
+            mode=str(session_doc.get("selected_mode") or "normal_practice"),
+            target_questions=int(session_doc.get("target_questions") or 10),
         )
 
-        for _ in range(needed):
-            try:
-                await asyncio.sleep(2)
-                q, metadata = await generate_question_with_metadata(
-                    topic=topic,
-                    difficulty=generation_difficulty,
-                    source_text=source_text,
-                    course_id=course_id,
-                    generation_profile="git_challenge" if git_challenge_safe_mode else "default",
-                    max_provider_model_attempts=_git_challenge_live_model_attempt_budget(topic) if git_challenge_safe_mode else None,
-                    allow_last_resort=not git_challenge_safe_mode,
-                )
-                q = ensure_question_concept_focus(q, course_id=course_id)
-                now = datetime.now(timezone.utc)
-                generated_at = now.isoformat()
-                expires_at = _cache_unused_expires_at(now)
-                q["course_id"] = course_id
-                q["used"] = False
-                q["generated_at"] = generated_at
-                q["used_at"] = None
-                q["expires_at"] = expires_at
-                q["source_scope_key"] = source_scope_key
-                q["prompt_version"] = prompt_version
-                q["question_hash"] = _make_question_hash(q)
-                q["accepted_via_last_resort"] = bool((metadata or {}).get("used_last_resort"))
-                q["validation_reasons_at_accept"] = list((metadata or {}).get("validation_reasons_at_accept", []))
-                q["provider_source"] = str((metadata or {}).get("source") or "").strip()
-                q["attempted_difficulties"] = list((metadata or {}).get("attempted_difficulties", []))
-                q["requested_difficulty"] = int((metadata or {}).get("requested_difficulty", difficulty) or difficulty)
+    slot = (student_id, str(session_doc["session_id"]))
+    _QUESTION_WORK.pop(slot, None)  # the last question has been answered
+    _question_work(slot, (topic, int(difficulty)), work)
 
-                if git_challenge_safe_mode:
-                    block_reason = _git_cache_candidate_block_reason(
-                        q,
-                        topic=topic,
-                        difficulty=difficulty,
-                        course_id=course_id,
-                        mode="challenge",
-                        recent_concepts=[],
-                        recent_families=[],
-                    )
-                    if block_reason:
-                        logger.info(
-                            "[CACHE] Git challenge-safe candidate rejected topic=%s difficulty=%s reason=%s",
-                            topic,
-                            difficulty,
-                            block_reason,
-                        )
-                        continue
 
-                result = await db.questions_cache.insert_one(q)
-
-                logger.info(
-                    "[CACHE] TTL set unused topic=%s difficulty=%s expires_at=%s",
-                    topic,
-                    difficulty,
-                    expires_at.isoformat(),
-                )
-                logger.info(
-                    "[CACHE] Replenish inserted topic=%s difficulty=%s cache_id=%s",
-                    topic, difficulty, str(result.inserted_id)
-                )
-
-            except Exception as e:
-                logger.warning(
-                    "[CACHE] Replenish failed topic=%s difficulty=%s error=%r",
-                    topic, difficulty, e
-                )
-                break
-    finally:
-        _REPLENISH_IN_FLIGHT.discard(bucket_key)
-        
 def _get_content_source_version(doc: dict) -> str:
     return str(
         doc.get("assessment_version")
@@ -3743,396 +3232,6 @@ def _parse_object_id(content_id: str) -> ObjectId:
         return ObjectId(content_id)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid content ID.")
-    
-async def _generate_first_question(
-    state: dict,
-    student_id: str,
-    course_id: str,
-    topic: str,
-    difficulty: int,
-    source_text: str,
-    session_id: str,
-    max_questions: int,
-) -> dict:
-    """Generate (or pull from cache) the first question for a freshly created session."""
-    source_scope_key = _make_source_scope_key(source_text)
-    recent_hashes = _recent_seen_hashes_from_state(state, course_id)
-    preferred_only = _state_is_focused_followup(state)
-    session_mode = str(state.get("current_session_mode") or "").strip().lower()
-    git_opening_challenge = _is_git_challenge_scope(course_id, source_text, session_mode)
-    opening_question_position = 1
-    requested_opening_difficulty = int(difficulty)
-    opening_candidates = [topic]
-
-    if git_opening_challenge:
-        opening_candidates = _git_challenge_opening_topic_candidates(
-            state.get("session_topics") or [topic],
-            difficulty=requested_opening_difficulty,
-        ) or [topic]
-        guarded_topic = opening_candidates[0]
-        guarded_difficulty = _git_opening_generation_difficulty(
-            guarded_topic,
-            requested_opening_difficulty,
-        )
-        if guarded_topic != topic or guarded_difficulty != requested_opening_difficulty:
-            logger.info(
-                "[CHALLENGE] Git opening guard applied session=%s topic=%s->%s difficulty=%s->%s",
-                session_id,
-                topic,
-                guarded_topic,
-                requested_opening_difficulty,
-                guarded_difficulty,
-            )
-            topic = guarded_topic
-            difficulty = guarded_difficulty
-            await _update_session_opening_plan(
-                state=state,
-                session_id=session_id,
-                opening_topic=topic,
-                opening_difficulty=difficulty,
-            )
-
-    async def _try_cached_topic(active_topic: str, active_difficulty: int) -> dict | None:
-        cached = await _get_cached_question(
-            topic=active_topic,
-            difficulty=active_difficulty,
-            course_id=course_id,
-            source_scope_key=source_scope_key,
-            prompt_version=CACHE_PROMPT_VERSION,
-            excluded_hashes=recent_hashes,
-            allow_relaxed_fallback=not preferred_only,
-            mode=session_mode,
-            git_workflow_scope=git_opening_challenge,
-        )
-        if cached:
-            cached_difficulty = int(cached.get("difficulty", active_difficulty) or active_difficulty)
-            if not git_opening_challenge or GIT_CHALLENGE_REPLENISH_CACHE:
-                asyncio.create_task(
-                    _replenish_cache(
-                        topic=active_topic,
-                        difficulty=cached_difficulty,
-                        course_id=course_id,
-                        source_text=source_text,
-                        source_scope_key=source_scope_key,
-                        prompt_version=CACHE_PROMPT_VERSION,
-                        target=_effective_cache_target(
-                            state,
-                            active_topic,
-                            cached_difficulty,
-                            git_challenge_safe_mode=git_opening_challenge,
-                        ),
-                        mode=session_mode,
-                        git_workflow_scope=git_opening_challenge,
-                    )
-                )
-            return cached
-
-        question = None
-        if _state_is_focused_followup(state):
-            waited_for_cache = await _wait_for_replenished_cache(
-                topic=active_topic,
-                difficulty=active_difficulty,
-                course_id=course_id,
-                source_scope_key=source_scope_key,
-                prompt_version=CACHE_PROMPT_VERSION,
-            )
-            if waited_for_cache:
-                logger.info(
-                    "[FOLLOWUP] Retrying preferred cache after wait topic=%s difficulty=%s",
-                    active_topic,
-                    active_difficulty,
-                )
-                question = await _get_cached_question(
-                    topic=active_topic,
-                    difficulty=active_difficulty,
-                    course_id=course_id,
-                    source_scope_key=source_scope_key,
-                    prompt_version=CACHE_PROMPT_VERSION,
-                    excluded_hashes=recent_hashes,
-                    allow_relaxed_fallback=False,
-                    mode=session_mode,
-                    git_workflow_scope=git_opening_challenge,
-                )
-                if question:
-                    logger.info(
-                        "[FOLLOWUP] Cache recovered after wait topic=%s difficulty=%s",
-                        active_topic,
-                        active_difficulty,
-                    )
-                else:
-                    logger.info(
-                        "[FOLLOWUP] Preferred cache unavailable after wait topic=%s difficulty=%s",
-                        active_topic,
-                        active_difficulty,
-                    )
-                    logger.info(
-                        "[FOLLOWUP] Trying relaxed cache after wait topic=%s difficulty=%s",
-                        active_topic,
-                        active_difficulty,
-                    )
-                    question = await _get_cached_question(
-                        topic=active_topic,
-                        difficulty=active_difficulty,
-                        course_id=course_id,
-                        source_scope_key=source_scope_key,
-                        prompt_version=CACHE_PROMPT_VERSION,
-                        excluded_hashes=None,
-                        mode=session_mode,
-                        git_workflow_scope=git_opening_challenge,
-                    )
-                    if question:
-                        logger.info(
-                            "[FOLLOWUP] Relaxed cache recovered after wait topic=%s difficulty=%s",
-                            active_topic,
-                            active_difficulty,
-                        )
-
-            if question:
-                recovered_difficulty = int(question.get("difficulty", active_difficulty) or active_difficulty)
-                if not git_opening_challenge or GIT_CHALLENGE_REPLENISH_CACHE:
-                    asyncio.create_task(
-                        _replenish_cache(
-                            topic=active_topic,
-                            difficulty=recovered_difficulty,
-                            course_id=course_id,
-                            source_text=source_text,
-                            source_scope_key=source_scope_key,
-                            prompt_version=CACHE_PROMPT_VERSION,
-                            target=_effective_cache_target(
-                                state,
-                                active_topic,
-                                recovered_difficulty,
-                                git_challenge_safe_mode=git_opening_challenge,
-                            ),
-                            mode=session_mode,
-                            git_workflow_scope=git_opening_challenge,
-                        )
-                    )
-
-        return question
-
-    async def _live_generate_topic(
-        active_topic: str,
-        active_difficulty: int,
-        *,
-        allow_dedupe_relaxation: bool = True,
-    ) -> dict:
-        if git_opening_challenge:
-            logger.info(
-                "[CHALLENGE] Git live generation topic=%s difficulty=%s question_position=%s",
-                active_topic,
-                active_difficulty,
-                opening_question_position,
-            )
-        else:
-            logger.info(
-                "[CACHE] Live generation topic=%s difficulty=%s",
-                active_topic,
-                active_difficulty,
-            )
-
-        if _state_is_focused_followup(state):
-            logger.info(
-                "[FOLLOWUP] Live generation only after relaxed cache miss topic=%s difficulty=%s",
-                active_topic,
-                active_difficulty,
-            )
-        logger.info(
-            "[CACHE] Miss topic=%s requested_difficulty=%s prompt_version=%s",
-            active_topic,
-            active_difficulty,
-            CACHE_PROMPT_VERSION,
-        )
-        question = await _generate_question_with_soft_dedupe(
-            topic=active_topic,
-            difficulty=active_difficulty,
-            source_text=source_text,
-            course_id=course_id,
-            recent_hashes=recent_hashes,
-            target_questions=max_questions,
-            mode=session_mode,
-            git_workflow_scope=git_opening_challenge,
-            max_live_attempts=GIT_OPENING_CHALLENGE_MAX_LIVE_ATTEMPTS if git_opening_challenge else None,
-            max_provider_model_attempts=_git_challenge_live_model_attempt_budget(active_topic) if git_opening_challenge else None,
-            allow_last_resort=(
-                True
-                if git_opening_challenge
-                else not _git_challenge_blocks_early_last_resort(opening_question_position)
-            ),
-            allow_dedupe_relaxation=allow_dedupe_relaxation,
-            question_position=opening_question_position,
-        )
-        generated_difficulty = int(question.get("difficulty", active_difficulty))
-        logger.info(
-            "[CACHE] Warm on miss topic=%s requested_difficulty=%s generated_difficulty=%s",
-            active_topic,
-            active_difficulty,
-            generated_difficulty,
-        )
-        if not git_opening_challenge or GIT_CHALLENGE_REPLENISH_CACHE:
-            asyncio.create_task(
-                _replenish_cache(
-                    topic=active_topic,
-                    difficulty=generated_difficulty,
-                    course_id=course_id,
-                    source_text=source_text,
-                    source_scope_key=source_scope_key,
-                    prompt_version=CACHE_PROMPT_VERSION,
-                    target=_effective_cache_target(
-                        state,
-                        active_topic,
-                        generated_difficulty,
-                        git_challenge_safe_mode=git_opening_challenge,
-                    ),
-                    mode=session_mode,
-                    git_workflow_scope=git_opening_challenge,
-                )
-            )
-        return question
-
-    try:
-        live_topic = topic
-        live_difficulty = difficulty
-        if git_opening_challenge and GIT_CHALLENGE_LIVE_FIRST:
-            logger.info(
-                "[CHALLENGE] Git live-first mode active topic=%s difficulty=%s requested_difficulty=%s question_position=%s",
-                live_topic,
-                live_difficulty,
-                requested_opening_difficulty,
-                opening_question_position,
-            )
-            question = None
-        else:
-            question = await _try_cached_topic(topic, difficulty)
-
-        if question is None and git_opening_challenge and not GIT_CHALLENGE_LIVE_FIRST:
-            repick_topic = _git_challenge_alternate_topic(opening_candidates, current_topic=topic)
-            if repick_topic:
-                repick_difficulty = _git_challenge_safe_generation_difficulty(repick_topic, requested_opening_difficulty)
-                logger.info(
-                    "[CHALLENGE] Git cache-first repick session=%s from_topic=%s to_topic=%s from_difficulty=%s to_difficulty=%s",
-                    session_id,
-                    topic,
-                    repick_topic,
-                    difficulty,
-                    repick_difficulty,
-                )
-                await _update_session_opening_plan(
-                    state=state,
-                    session_id=session_id,
-                    opening_topic=repick_topic,
-                    opening_difficulty=repick_difficulty,
-                )
-                repicked_question = await _try_cached_topic(repick_topic, repick_difficulty)
-                if repicked_question is not None:
-                    question = repicked_question
-                    topic = repick_topic
-                    difficulty = repick_difficulty
-                else:
-                    live_topic = repick_topic
-                    live_difficulty = repick_difficulty
-                    topic = repick_topic
-                    difficulty = repick_difficulty
-
-        if question is None:
-            try:
-                question = await _live_generate_topic(
-                    live_topic,
-                    live_difficulty,
-                    allow_dedupe_relaxation=not git_opening_challenge,
-                )
-                topic = live_topic
-                difficulty = live_difficulty
-            except ValueError as original_error:
-                if not git_opening_challenge:
-                    raise
-
-                fallback_difficulty = min(int(live_difficulty), 4)
-                for fallback_topic in _git_challenge_fallback_topics(
-                    state.get("session_topics") or opening_candidates,
-                    live_topic,
-                    source_text,
-                    [],
-                ):
-                    logger.warning(
-                        "[CHALLENGE] Git live fallback after failure session=%s failed_topic=%s fallback_topic=%s fallback_difficulty=%s",
-                        session_id,
-                        live_topic,
-                        fallback_topic,
-                        fallback_difficulty,
-                    )
-                    try:
-                        question = await _live_generate_topic(
-                            fallback_topic,
-                            fallback_difficulty,
-                            allow_dedupe_relaxation=False,
-                        )
-                    except ValueError:
-                        continue
-
-                    topic = fallback_topic
-                    difficulty = fallback_difficulty
-                    await _update_session_opening_plan(
-                        state=state,
-                        session_id=session_id,
-                        opening_topic=topic,
-                        opening_difficulty=difficulty,
-                    )
-                    break
-
-                if question is None:
-                    try:
-                        question = await _live_generate_topic(
-                            live_topic,
-                            3,
-                            allow_dedupe_relaxation=True,
-                        )
-                        topic = live_topic
-                        difficulty = 3
-                    except ValueError:
-                        try:
-                            question = build_git_template_fallback_question(
-                                live_topic,
-                                live_difficulty,
-                                source_text=source_text,
-                                session_topics=state.get("session_topics") or opening_candidates,
-                                excluded_hashes=recent_hashes,
-                            )
-                            topic = str(question.get("topic", live_topic))
-                            difficulty = int(question.get("difficulty", 3))
-                            logger.warning(
-                                "[CHALLENGE] Git template fallback used topic=%s difficulty=%s",
-                                topic,
-                                difficulty,
-                            )
-                        except ValueError:
-                            raise original_error
-    except ValueError as e:
-        return {"success": False, "error": str(e)}
-
-    _record_seen_question(
-        state=state,
-        question=question,
-        course_id=course_id,
-        topic=str(question.get("topic", topic)),
-        difficulty=int(question.get("difficulty", difficulty)),
-        source_scope_key=source_scope_key,
-        prompt_version=CACHE_PROMPT_VERSION,
-        session_id=session_id,
-    )
-    await _save_state(state)
-
-    return {
-        "success":          True,
-        "question":         {
-            **question,
-            "topic_mastery": state["topic_mastery"].get(question.get("topic", topic), 0.5),
-        },
-        "questions_seen":   0,
-        "max_questions":    max_questions,
-        "current_difficulty": int(question.get("difficulty", difficulty)),
-        "session_id":       session_id,
-    }
     
 def _dedupe_keep_order(values: list[str]) -> list[str]:
     seen = set()
@@ -4204,380 +3303,32 @@ async def _with_topic_level(question: dict, student_id: str, course_id: str) -> 
 
 @router.post("/generate")
 async def generate(req: GenerateRequest):
-    return await _with_topic_level(await _next_question(req), req.student_id, req.course_id)
+    question = await _next_question(req)
+    if question.get("still_preparing"):
+        return question
+    return await _with_topic_level(question, req.student_id, req.course_id)
 
 
 async def _next_question(req: GenerateRequest) -> dict:
-    """Generate next question — serve from cache if available."""
-    try:
-        state = await _get_state(req.student_id, req.course_id, [req.topic])
-        session_doc = await _load_active_session_doc(req.student_id, req.course_id, req.session_id)
-        session_id = str((session_doc or {}).get("session_id") or req.session_id or "").strip() or None
-        session_target_questions = int((session_doc or {}).get("target_questions", req.question_count or 10) or 10)
-        session_mode = str((session_doc or {}).get("selected_mode") or state.get("current_session_mode") or req.mode or "normal_practice")
-        git_workflow_scope = is_csen603_git_workflow_scope(req.course_id, req.topic, req.source_text)
-        question_log = (session_doc or {}).get("question_log") or []
-        recent_concepts = _recent_concept_focuses_from_question_log(question_log)
-        recent_families = (
-            _recent_question_families_from_question_log(question_log, course_id=req.course_id)
-            if git_workflow_scope else []
-        )
-        session_topics = (session_doc or {}).get("session_topics") or state.get("session_topics") or [req.topic]
-        effective_topic, effective_difficulty = _apply_git_challenge_runtime_guard(
+    session_doc = await _load_active_session_doc(req.student_id, req.course_id, req.session_id)
+
+    async def work() -> dict:
+        return await _next_session_question(
+            student_id=req.student_id,
+            course_id=req.course_id,
+            session_doc=session_doc,
             topic=req.topic,
             difficulty=req.difficulty,
-            course_id=req.course_id,
             source_text=req.source_text,
-            mode=session_mode,
-            recent_concepts=recent_concepts,
-            recent_families=recent_families,
-            session_topics=session_topics,
-            question_log=question_log,
+            mode=str((session_doc or {}).get("selected_mode") or req.mode or "normal_practice"),
+            target_questions=int((session_doc or {}).get("target_questions") or req.question_count or 10),
         )
-        if effective_topic != req.topic or effective_difficulty != req.difficulty:
-            logger.info(
-                "[CHALLENGE] Git runtime guard applied topic=%s->%s difficulty=%s->%s",
-                req.topic,
-                effective_topic,
-                req.difficulty,
-                effective_difficulty,
-            )
-        source_scope_key = state.get("current_source_scope_key") or _make_source_scope_key(req.source_text)
-        prompt_version = state.get("current_cache_prompt_version") or CACHE_PROMPT_VERSION
-        recent_hashes = _recent_seen_hashes_from_state(state, req.course_id)
-        preferred_only = _state_is_focused_followup(state)
-        git_challenge_safe_mode = _is_git_challenge_scope(req.course_id, req.source_text, session_mode)
-        question_position = _git_challenge_next_question_position(session_doc)
 
-        async def _try_cached_topic(active_topic: str, active_difficulty: int) -> dict | None:
-            cached = await _get_cached_question(
-                topic=active_topic,
-                difficulty=active_difficulty,
-                course_id=req.course_id,
-                source_scope_key=source_scope_key,
-                prompt_version=prompt_version,
-                excluded_hashes=recent_hashes,
-                recent_concepts=recent_concepts,
-                recent_families=recent_families,
-                target_questions=session_target_questions,
-                mode=session_mode,
-                git_workflow_scope=git_workflow_scope,
-                allow_relaxed_fallback=not preferred_only,
-            )
-            if cached:
-                cached_difficulty = int(cached.get("difficulty", active_difficulty) or active_difficulty)
-                if not git_challenge_safe_mode or GIT_CHALLENGE_REPLENISH_CACHE:
-                    asyncio.create_task(
-                        _replenish_cache(
-                            topic=active_topic,
-                            difficulty=cached_difficulty,
-                            course_id=req.course_id,
-                            source_text=req.source_text,
-                            source_scope_key=source_scope_key,
-                            prompt_version=prompt_version,
-                            target=_effective_cache_target(
-                                state,
-                                active_topic,
-                                cached_difficulty,
-                                git_challenge_safe_mode=git_challenge_safe_mode,
-                            ),
-                            mode=session_mode,
-                            git_workflow_scope=git_workflow_scope,
-                        )
-                    )
-                return cached
-
-            recovered = None
-            if _state_is_focused_followup(state):
-                waited_for_cache = await _wait_for_replenished_cache(
-                    topic=active_topic,
-                    difficulty=active_difficulty,
-                    course_id=req.course_id,
-                    source_scope_key=source_scope_key,
-                    prompt_version=prompt_version,
-                )
-                if waited_for_cache:
-                    logger.info(
-                        "[FOLLOWUP] Retrying preferred cache after wait topic=%s difficulty=%s",
-                        active_topic,
-                        active_difficulty,
-                    )
-                    recovered = await _get_cached_question(
-                        topic=active_topic,
-                        difficulty=active_difficulty,
-                        course_id=req.course_id,
-                        source_scope_key=source_scope_key,
-                        prompt_version=prompt_version,
-                        excluded_hashes=recent_hashes,
-                        recent_concepts=recent_concepts,
-                        recent_families=recent_families,
-                        target_questions=session_target_questions,
-                        mode=session_mode,
-                        git_workflow_scope=git_workflow_scope,
-                        allow_relaxed_fallback=False,
-                    )
-                    if recovered:
-                        logger.info(
-                            "[FOLLOWUP] Cache recovered after wait topic=%s difficulty=%s",
-                            active_topic,
-                            active_difficulty,
-                        )
-                    else:
-                        logger.info(
-                            "[FOLLOWUP] Preferred cache unavailable after wait topic=%s difficulty=%s",
-                            active_topic,
-                            active_difficulty,
-                        )
-                        logger.info(
-                            "[FOLLOWUP] Trying relaxed cache after wait topic=%s difficulty=%s",
-                            active_topic,
-                            active_difficulty,
-                        )
-                        recovered = await _get_cached_question(
-                            topic=active_topic,
-                            difficulty=active_difficulty,
-                            course_id=req.course_id,
-                            source_scope_key=source_scope_key,
-                            prompt_version=prompt_version,
-                            excluded_hashes=None,
-                            recent_concepts=recent_concepts,
-                            recent_families=recent_families,
-                            target_questions=session_target_questions,
-                            mode=session_mode,
-                            git_workflow_scope=git_workflow_scope,
-                        )
-                        if recovered:
-                            logger.info(
-                                "[FOLLOWUP] Relaxed cache recovered after wait topic=%s difficulty=%s",
-                                active_topic,
-                                active_difficulty,
-                            )
-
-            if recovered:
-                recovered_difficulty = int(recovered.get("difficulty", active_difficulty) or active_difficulty)
-                if not git_challenge_safe_mode or GIT_CHALLENGE_REPLENISH_CACHE:
-                    asyncio.create_task(
-                        _replenish_cache(
-                            topic=active_topic,
-                            difficulty=recovered_difficulty,
-                            course_id=req.course_id,
-                            source_text=req.source_text,
-                            source_scope_key=source_scope_key,
-                            prompt_version=prompt_version,
-                            target=_effective_cache_target(
-                                state,
-                                active_topic,
-                                recovered_difficulty,
-                                git_challenge_safe_mode=git_challenge_safe_mode,
-                            ),
-                            mode=session_mode,
-                            git_workflow_scope=git_workflow_scope,
-                        )
-                    )
-                return recovered
-
-            return None
-
-        async def _live_generate_topic(
-            active_topic: str,
-            active_difficulty: int,
-            *,
-            allow_dedupe_relaxation: bool = True,
-        ) -> dict:
-            if git_challenge_safe_mode:
-                logger.info(
-                    "[CHALLENGE] Git live generation topic=%s difficulty=%s question_position=%s",
-                    active_topic,
-                    active_difficulty,
-                    question_position,
-                )
-            else:
-                logger.info(
-                    "[CACHE] Live generation topic=%s difficulty=%s",
-                    active_topic,
-                    active_difficulty,
-                )
-            if _state_is_focused_followup(state):
-                logger.info(
-                    "[FOLLOWUP] Live generation only after relaxed cache miss topic=%s difficulty=%s",
-                    active_topic,
-                    active_difficulty,
-                )
-            logger.info(
-                "[CACHE] Miss topic=%s requested_difficulty=%s prompt_version=%s",
-                active_topic,
-                active_difficulty,
-                prompt_version,
-            )
-            question = await _generate_question_with_soft_dedupe(
-                topic=active_topic,
-                difficulty=active_difficulty,
-                source_text=req.source_text,
-                course_id=req.course_id,
-                recent_hashes=recent_hashes,
-                recent_concepts=recent_concepts,
-                recent_families=recent_families,
-                target_questions=session_target_questions,
-                mode=session_mode,
-                git_workflow_scope=git_workflow_scope,
-                max_live_attempts=GIT_OPENING_CHALLENGE_MAX_LIVE_ATTEMPTS if git_challenge_safe_mode else None,
-                max_provider_model_attempts=_git_challenge_live_model_attempt_budget(active_topic) if git_challenge_safe_mode else None,
-                allow_last_resort=(
-                    True
-                    if git_challenge_safe_mode
-                    else not (git_challenge_safe_mode and _git_challenge_blocks_early_last_resort(question_position))
-                ),
-                allow_dedupe_relaxation=allow_dedupe_relaxation,
-                question_position=question_position,
-            )
-            generated_difficulty = int(question.get("difficulty", active_difficulty))
-            logger.info(
-                "[CACHE] Warm on miss topic=%s requested_difficulty=%s generated_difficulty=%s",
-                active_topic,
-                active_difficulty,
-                generated_difficulty,
-            )
-            if not git_challenge_safe_mode or GIT_CHALLENGE_REPLENISH_CACHE:
-                asyncio.create_task(
-                    _replenish_cache(
-                        topic=active_topic,
-                        difficulty=generated_difficulty,
-                        course_id=req.course_id,
-                        source_text=req.source_text,
-                        source_scope_key=source_scope_key,
-                        prompt_version=prompt_version,
-                        target=_effective_cache_target(
-                            state,
-                            active_topic,
-                            generated_difficulty,
-                            git_challenge_safe_mode=git_challenge_safe_mode,
-                        ),
-                        mode=session_mode,
-                        git_workflow_scope=git_workflow_scope,
-                    )
-                )
-            return question
-
-        try:
-            live_topic = effective_topic
-            live_difficulty = effective_difficulty
-            if git_challenge_safe_mode and GIT_CHALLENGE_LIVE_FIRST:
-                logger.info(
-                    "[CHALLENGE] Git live-first mode active topic=%s difficulty=%s requested_difficulty=%s question_position=%s",
-                    live_topic,
-                    live_difficulty,
-                    req.difficulty,
-                    question_position,
-                )
-                question = None
-            else:
-                question = await _try_cached_topic(effective_topic, effective_difficulty)
-
-            if question is None and git_challenge_safe_mode and not GIT_CHALLENGE_LIVE_FIRST:
-                repick_topic = _git_challenge_alternate_topic(session_topics, current_topic=effective_topic)
-                if repick_topic:
-                    repick_difficulty = _git_challenge_safe_generation_difficulty(repick_topic, req.difficulty)
-                    logger.info(
-                        "[CHALLENGE] Git cache-first repick from_topic=%s to_topic=%s from_difficulty=%s to_difficulty=%s",
-                        effective_topic,
-                        repick_topic,
-                        effective_difficulty,
-                        repick_difficulty,
-                    )
-                    repicked_question = await _try_cached_topic(repick_topic, repick_difficulty)
-                    if repicked_question is not None:
-                        question = repicked_question
-                        effective_topic = repick_topic
-                        effective_difficulty = repick_difficulty
-                    else:
-                        live_topic = repick_topic
-                        live_difficulty = repick_difficulty
-
-            if question is None:
-                try:
-                    question = await _live_generate_topic(
-                        live_topic,
-                        live_difficulty,
-                        allow_dedupe_relaxation=not git_challenge_safe_mode,
-                    )
-                    effective_topic = live_topic
-                    effective_difficulty = live_difficulty
-                except ValueError as original_error:
-                    if not git_challenge_safe_mode:
-                        raise
-
-                    fallback_difficulty = min(int(live_difficulty), 4)
-                    for fallback_topic in _git_challenge_fallback_topics(
-                        session_topics,
-                        live_topic,
-                        req.source_text,
-                        question_log,
-                    ):
-                        logger.warning(
-                            "[CHALLENGE] Git live fallback after failure failed_topic=%s fallback_topic=%s fallback_difficulty=%s question_position=%s",
-                            live_topic,
-                            fallback_topic,
-                            fallback_difficulty,
-                            question_position,
-                        )
-                        try:
-                            question = await _live_generate_topic(
-                                fallback_topic,
-                                fallback_difficulty,
-                                allow_dedupe_relaxation=False,
-                            )
-                        except ValueError:
-                            continue
-
-                        effective_topic = fallback_topic
-                        effective_difficulty = fallback_difficulty
-                        break
-
-                    if question is None:
-                        try:
-                            question = await _live_generate_topic(
-                                live_topic,
-                                3,
-                                allow_dedupe_relaxation=True,
-                            )
-                            effective_topic = live_topic
-                            effective_difficulty = 3
-                        except ValueError:
-                            try:
-                                question = build_git_template_fallback_question(
-                                    live_topic,
-                                    live_difficulty,
-                                    source_text=req.source_text,
-                                    session_topics=session_topics,
-                                    excluded_hashes=recent_hashes,
-                                )
-                                effective_topic = str(question.get("topic", live_topic))
-                                effective_difficulty = int(question.get("difficulty", 3))
-                                logger.warning(
-                                    "[CHALLENGE] Git template fallback used topic=%s difficulty=%s",
-                                    effective_topic,
-                                    effective_difficulty,
-                                )
-                            except ValueError:
-                                raise original_error
-        except ValueError:
-            raise
-
-        _record_seen_question(
-            state=state,
-            question=question,
-            course_id=req.course_id,
-            topic=str(question.get("topic", effective_topic)),
-            difficulty=int(question.get("difficulty", effective_difficulty)),
-            source_scope_key=source_scope_key,
-            prompt_version=prompt_version,
-            session_id=session_id,
-        )
-        await _save_state(state)
-        return question
-
-    except ValueError as e:
-        raise HTTPException(status_code=503, detail=str(e))
+    # Until it is answered, asking again returns the same question. Without a session there is
+    # no answer to wait for, so each request is its own job.
+    session_id = str((session_doc or {}).get("session_id") or uuid4())
+    task = _question_work((req.student_id, session_id), (req.topic, int(req.difficulty)), work)
+    return await _question_or_wait(task)
 
 
 @router.post("/submit", response_model=SubmitResponse)
@@ -4792,6 +3543,14 @@ async def submit(req: SubmitRequest):
 
     if not is_retry:
         await _save_state(state)
+        if session_doc_before and not session_complete:
+            _prepare_next_question(
+                student_id=req.student_id,
+                course_id=req.course_id,
+                session_doc=session_doc,
+                topic=next_topic,
+                difficulty=next_difficulty,
+            )
 
     return SubmitResponse(
         is_correct=is_correct,
@@ -4965,7 +3724,6 @@ async def session_start(req: GenerateRequest):
             deduped_topics.append(topic)
     resolved_topics = deduped_topics
     resolved_content_titles = _dedupe_keep_order(resolved_content_titles)
-    source_scope_key = _make_source_scope_key(resolved_source_text)
 
     if not resolved_topics:
         raise HTTPException(
@@ -5051,15 +3809,13 @@ async def session_start(req: GenerateRequest):
     state["session_topics"] = resolved_topics
     state["current_session_mode"] = requested_mode
     _clear_recovery_state(state)
-    is_focused_followup = _set_session_followup_state(
+    _set_session_followup_state(
         state=state,
         mode=requested_mode,
         focus_topics=applied_focus_topics,
         focused_topic=focused_topic,
         session_origin=requested_session_origin,
     )
-    state["current_source_scope_key"] = source_scope_key
-    state["current_cache_prompt_version"] = CACHE_PROMPT_VERSION
     state["current_difficulty"] = select_session_start_difficulty(
         state.get("topic_mastery", {}),
         resolved_topics,
@@ -5111,32 +3867,6 @@ async def session_start(req: GenerateRequest):
     state["session_count"] = state.get("session_count", 0) + 1
     await _save_state(state)
 
-    prefill_git_challenge_safe_mode = _is_git_challenge_scope(req.course_id, resolved_source_text, requested_mode)
-    if is_focused_followup and (not prefill_git_challenge_safe_mode or GIT_CHALLENGE_REPLENISH_CACHE):
-        cache_target = _effective_cache_target(
-            state,
-            resolved_topics[0],
-            state["current_difficulty"],
-            git_challenge_safe_mode=prefill_git_challenge_safe_mode,
-        )
-        logger.info(
-            "[FOLLOWUP] Eager prefill started topic=%s difficulty=%s",
-            resolved_topics[0],
-            state["current_difficulty"],
-        )
-        asyncio.create_task(
-            _replenish_cache(
-                topic=resolved_topics[0],
-                difficulty=state["current_difficulty"],
-                course_id=req.course_id,
-                source_text=resolved_source_text,
-                source_scope_key=source_scope_key,
-                prompt_version=CACHE_PROMPT_VERSION,
-                target=cache_target,
-                mode=requested_mode,
-                git_workflow_scope=is_csen603_git_workflow_scope(req.course_id, resolved_topics[0], resolved_source_text),
-            )
-        )
 
     return {
         "diagnostic_needed": False,
@@ -5250,15 +3980,38 @@ async def diagnostic_generate(req: DiagnosticGenerateRequest):
             question_index=req.question_index,
             target_questions=req.target_questions,
         )
+    except ValueError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
-        question = await _generate_diagnostic_question_with_fallback(
+    async def work() -> dict:
+        # Only questions that passed every rule: a wrong difficulty would give a wrong level.
+        question = await _bank_question(
+            student_id=req.student_id,
+            course_id=req.course_id,
             topic=plan["topic"],
             difficulty=plan["difficulty"],
             source_text=req.source_text,
-            course_id=req.course_id,
+            clean_only=True,
         )
-    except ValueError as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        if question is None:
+            lecture_text = await question_bank.lecture_text_for(req.course_id, plan["topic"], req.source_text)
+            question = await _generate_diagnostic_question_with_fallback(
+                topic=plan["topic"],
+                difficulty=plan["difficulty"],
+                source_text=lecture_text,
+                course_id=req.course_id,
+            )
+            await question_bank.add(question, course_id=req.course_id, lecture_text=lecture_text)
+        await question_bank.mark_seen(question, student_id=req.student_id, course_id=req.course_id)
+        return question
+
+    question = await _question_or_wait(_question_work(
+        (req.student_id, req.course_id, "starting level"),
+        (tuple(topics), req.question_index, len(results_so_far)),
+        work,
+    ))
+    if question.get("still_preparing"):
+        return question
 
     return {
         "success": True,
@@ -5374,7 +4127,6 @@ async def session_finalize(req: SessionFinalizeRequest):
             deduped_topics.append(topic)
     resolved_topics = deduped_topics
     resolved_content_titles = _dedupe_keep_order(resolved_content_titles)
-    source_scope_key = _make_source_scope_key(resolved_source_text)
 
     if not resolved_topics:
         raise HTTPException(status_code=404, detail="No active content found.")
@@ -5455,15 +4207,13 @@ async def session_finalize(req: SessionFinalizeRequest):
     state["session_topics"] = resolved_topics
     state["current_session_mode"] = requested_mode
     _clear_recovery_state(state)
-    is_focused_followup = _set_session_followup_state(
+    _set_session_followup_state(
         state=state,
         mode=requested_mode,
         focus_topics=applied_focus_topics,
         focused_topic=focused_topic,
         session_origin=requested_session_origin,
     )
-    state["current_source_scope_key"] = source_scope_key
-    state["current_cache_prompt_version"] = CACHE_PROMPT_VERSION
     state["current_difficulty"] = select_session_start_difficulty(
         state.get("topic_mastery", {}),
         resolved_topics,
@@ -5499,49 +4249,6 @@ async def session_finalize(req: SessionFinalizeRequest):
     state["session_count"] = state.get("session_count", 0) + 1
     await _save_state(state)
 
-    prefill_git_challenge_safe_mode = _is_git_challenge_scope(req.course_id, resolved_source_text, requested_mode)
-    if is_focused_followup and (not prefill_git_challenge_safe_mode or GIT_CHALLENGE_REPLENISH_CACHE):
-        cache_target = _effective_cache_target(
-            state,
-            resolved_topics[0],
-            state["current_difficulty"],
-            git_challenge_safe_mode=prefill_git_challenge_safe_mode,
-        )
-        logger.info(
-            "[FOLLOWUP] Eager prefill started topic=%s difficulty=%s",
-            resolved_topics[0],
-            state["current_difficulty"],
-        )
-        asyncio.create_task(
-            _replenish_cache(
-                topic=resolved_topics[0],
-                difficulty=state["current_difficulty"],
-                course_id=req.course_id,
-                source_text=resolved_source_text,
-                source_scope_key=source_scope_key,
-                prompt_version=CACHE_PROMPT_VERSION,
-                target=cache_target,
-                mode=requested_mode,
-                git_workflow_scope=is_csen603_git_workflow_scope(req.course_id, resolved_topics[0], resolved_source_text),
-            )
-        )
-
-    first_topic = resolved_topics[0]
-
-    gen_resp = await _generate_first_question(
-        state=state,
-        student_id=req.student_id,
-        course_id=req.course_id,
-        topic=first_topic,
-        difficulty=state["current_difficulty"],
-        source_text=resolved_source_text,
-        session_id=session_id,
-        max_questions=req.question_count,
-    )
-    if gen_resp.get("success") and isinstance(gen_resp.get("question"), dict):
-        actual_first_topic = str(gen_resp["question"].get("topic") or first_topic).strip()
-        if actual_first_topic and actual_first_topic in resolved_topics and actual_first_topic != resolved_topics[0]:
-            resolved_topics = [actual_first_topic] + [t for t in resolved_topics if t != actual_first_topic]
 
     return {
         "success": True,
@@ -5551,7 +4258,6 @@ async def session_finalize(req: SessionFinalizeRequest):
         "current_difficulty": state["current_difficulty"],
         "topic_mastery": state["topic_mastery"],
         "irt_active": state["irt_active"],
-        "first_question": gen_resp,
         "selected_mode": requested_mode,
         "session_origin": requested_session_origin,
         "effective_mode": effective_mode,
@@ -5997,11 +4703,12 @@ async def support_concept_bridge(data: dict):
 async def support_similar(req: GenerateRequest):
     """Generate a similar question on the same topic — one more like this."""
     try:
-        question = await generate_question(
+        question, _ = await _bank_or_new_question(
+            state={"student_id": req.student_id},
+            course_id=req.course_id,
             topic=req.topic,
             difficulty=req.difficulty,
             source_text=req.source_text,
-            course_id=req.course_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=503, detail=str(e))
@@ -6338,8 +5045,6 @@ async def resume_session(req: SessionResumeRequest):
         focused_topic=focused_topic,
         session_origin=session_origin,
     )
-    state["current_source_scope_key"] = _make_source_scope_key(scope["source_text"])
-    state["current_cache_prompt_version"] = CACHE_PROMPT_VERSION
 
     current_difficulty = int(doc.get("end_difficulty", doc.get("start_difficulty", state.get("current_difficulty", 3))) or 3)
     current_difficulty = max(1, min(5, current_difficulty))
@@ -6369,6 +5074,8 @@ async def resume_session(req: SessionResumeRequest):
         content_ids=scope["content_ids"],
         session_id=req.session_id,
     ))
+    if question.get("still_preparing"):
+        return question
 
     return {
         "success": True,
