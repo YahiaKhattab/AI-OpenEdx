@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from app.services import ai_engine
+from app.ai import explanations, lecture_details, providers as ai_providers, writer
 from tests.conftest import REAL_ASYNC_CLIENT
 
 SOURCE = "A recursive function calls itself. A base case is the condition that stops the recursion. " * 10
@@ -29,22 +29,22 @@ METADATA = json.dumps({"course_name": "Intro", "suggested_title": "Recursion", "
 
 
 def generate(**kwargs):
-    return ai_engine.generate_question_with_metadata("Recursion", 2, SOURCE, **kwargs)
+    return writer.generate_question("Recursion", 2, SOURCE, **kwargs)
 
 
-# Every feature that has its own provider loop: (name, how to call it, a valid reply)
+# Every feature that asks an AI: (name, how to call it, a valid reply)
 FEATURES = [
     ("question", generate, QUESTION),
     ("simple explanation",
-     lambda: ai_engine.generate_simple_explanation("Recursion", "Q?", "Because."),
+     lambda: explanations.generate_simple_explanation("Recursion", "Q?", "Because."),
      "Think of it as a stop sign for the function."),
     ("step by step",
-     lambda: ai_engine.generate_step_by_step_explanation("Recursion", "Q?", "Because."), STEPS),
+     lambda: explanations.generate_step_by_step_explanation("Recursion", "Q?", "Because."), STEPS),
     ("worked example",
-     lambda: ai_engine.generate_worked_example_support(
+     lambda: explanations.generate_worked_example_support(
          topic="Recursion", question="Q?", options={"A": "x"}, correct_answer="A", explanation="Because."),
      WORKED),
-    ("content metadata", lambda: ai_engine.extract_content_metadata(SOURCE), METADATA),
+    ("content metadata", lambda: lecture_details.extract_content_metadata(SOURCE), METADATA),
 ]
 
 
@@ -78,7 +78,7 @@ def test_retired_model_is_not_asked_again(providers):
 
 @pytest.mark.parametrize("status", [401, 402])
 def test_rejected_key_or_empty_credit_rests_the_whole_provider(providers, status):
-    ai_engine.PROVIDER_MODELS["first"] = ["first-model", "first-spare"]
+    ai_providers.PROVIDER_MODELS["first"] = ["first-model", "first-spare"]
     providers.reply("first-model", status=status)
     providers.reply("first-spare", status=status)
     providers.reply("second-model", content=QUESTION)
@@ -95,7 +95,7 @@ def test_instant_rejections_do_not_use_up_the_attempt_limit(providers):
     providers.reply("second-model", status=402)
     providers.reply("third-model", content=QUESTION)
 
-    question, _ = asyncio.run(generate(max_provider_model_attempts=1, generation_profile="diagnostic"))
+    question = asyncio.run(generate(max_provider_model_attempts=1, generation_profile="diagnostic"))
     assert question["correct_answer"] in question["options"]
 
 
@@ -117,10 +117,10 @@ def test_a_provider_that_never_finishes_its_answer_is_left_behind(providers, mon
             providers.calls.append("first-model")
             await asyncio.sleep(30)
         return providers.handle(request)
-    monkeypatch.setattr(ai_engine.httpx, "AsyncClient",
+    monkeypatch.setattr(httpx, "AsyncClient",
                         lambda **kwargs: REAL_ASYNC_CLIENT(**{**kwargs, "transport": httpx.MockTransport(handle)}))
-    monkeypatch.setattr(ai_engine, "MODEL_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(ai_providers, "MODEL_TIMEOUT_SECONDS", 0.2)
 
-    question, _ = asyncio.run(asyncio.wait_for(generate(), 5))
+    question = asyncio.run(asyncio.wait_for(generate(), 5))
     assert question["correct_answer"] in question["options"]
     assert set(providers.calls) == {"first-model", "second-model"}

@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.db.mongodb import get_db
 from app.models.quiz import ContentItem, ContentToggleRequest, ContentUpdateRequest
-from app.services.ai_engine import extract_content_metadata
+from app.ai.lecture_details import extract_content_metadata
 from app.services.lectures import get_content_source_version, serialize_content_item
 from app.services.next_question import REPLY_WITHIN_SECONDS
 from app.services.pdf_parser import extract_text_from_pdf_base64

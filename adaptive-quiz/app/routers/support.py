@@ -13,7 +13,7 @@ from app.models.quiz import (
     RecoverySubmitRequest,
 )
 from app.services.adaptation import normalize_confidence_level
-from app.services.ai_engine import (
+from app.ai.explanations import (
     generate_concept_bridge,
     generate_simple_explanation,
     generate_step_by_step_explanation,

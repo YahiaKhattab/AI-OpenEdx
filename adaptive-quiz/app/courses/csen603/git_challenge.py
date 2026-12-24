@@ -1,7 +1,8 @@
 """Choosing topics for challenges about Git, so that a short session does not repeat itself."""
 import logging
 
-from app.services.ai_engine import ensure_question_concept_focus, is_csen603_git_workflow_scope
+from app.ai.concepts import ensure_question_concept_focus
+from app.courses.csen603.course import git_topic_bucket, is_csen603_git_workflow_scope
 from app.services.common import dedupe_keep_order
 from app.services.question_variety import (
     family_of,
@@ -26,28 +27,6 @@ GIT_CHALLENGE_FRAGILE_FALLBACK_BUCKETS = {
     "ci_cd_fundamentals",
     "merge_conflicts",
 }
-
-
-def _git_topic_bucket(topic: str) -> str | None:
-    normalized = str(topic or "").strip().lower()
-    if not normalized:
-        return None
-
-    if any(token in normalized for token in ("local vs remote", "local remote", "remote repository", "working copy")):
-        return "local_vs_remote"
-    if "merge conflict" in normalized:
-        return "merge_conflicts"
-    if any(token in normalized for token in ("branching and merging", "branching", "merging", "mainline", "trunk")):
-        return "branching_and_merging"
-    if any(token in normalized for token in ("commit quality", "commit message", "commit messages")):
-        return "commit_quality"
-    if "distributed version control" in normalized:
-        return "distributed_vcs"
-    if any(token in normalized for token in ("ci and cd", "continuous integration", "continuous delivery", "continuous deployment", "ci/cd")):
-        return "ci_cd_fundamentals"
-    if any(token in normalized for token in ("git workflow basics", "git workflow", "git basics")):
-        return "git_workflow_basics"
-    return None
 
 
 def is_git_challenge_scope(course_id: str, source_text: str, mode: str | None) -> bool:
@@ -76,7 +55,7 @@ def _git_challenge_opening_topic_candidates(
         for topic in ordered_topics:
             if topic in prioritized:
                 continue
-            if _git_topic_bucket(topic) == bucket:
+            if git_topic_bucket(topic) == bucket:
                 prioritized.append(topic)
                 break
 
@@ -92,7 +71,7 @@ def _git_topic_has_source_support(topic: str, source_text: str | None) -> bool:
     if not text:
         return False
 
-    topic_bucket = _git_topic_bucket(topic)
+    topic_bucket = git_topic_bucket(topic)
     support_terms = {
         "local_vs_remote": ("local", "remote", "repository", "repositories", "clone", "distributed"),
         "distributed_vcs": ("local", "remote", "repository", "repositories", "clone", "distributed"),
@@ -122,7 +101,7 @@ def _git_template_topic(
         if _git_topic_has_source_support(topic, source_text):
             return topic
     for topic in scoped_topics:
-        if _git_topic_bucket(topic) in {"local_vs_remote", "distributed_vcs", "git_workflow_basics"}:
+        if git_topic_bucket(topic) in {"local_vs_remote", "distributed_vcs", "git_workflow_basics"}:
             return topic
     return requested_topic or "Distributed Version Control"
 
@@ -213,7 +192,7 @@ def build_git_template_fallback_question(
     fallback_question = None
 
     for template_topic in candidate_topics:
-        topic_bucket = _git_topic_bucket(template_topic)
+        topic_bucket = git_topic_bucket(template_topic)
         selected = templates.get(topic_bucket or "")
         if not selected:
             continue
@@ -280,7 +259,7 @@ def _git_challenge_recent_family_counts(question_log: list[dict] | None) -> dict
 def _git_challenge_recent_bucket_counts(question_log: list[dict] | None) -> dict[str, int]:
     counts: dict[str, int] = {}
     for entry in _git_challenge_question_log_entries(question_log):
-        bucket = _git_topic_bucket(str(entry.get("topic") or ""))
+        bucket = git_topic_bucket(str(entry.get("topic") or ""))
         if not bucket:
             continue
         counts[bucket] = counts.get(bucket, 0) + 1
@@ -288,7 +267,7 @@ def _git_challenge_recent_bucket_counts(question_log: list[dict] | None) -> dict
 
 
 def _git_challenge_topic_family_hint(topic: str) -> str:
-    bucket = _git_topic_bucket(topic)
+    bucket = git_topic_bucket(topic)
     if bucket == "local_vs_remote":
         return GIT_CHALLENGE_CONCEPT_REPEAT_TOKEN
     return str(bucket or "").strip()
@@ -303,7 +282,7 @@ def _git_challenge_previous_topic_bucket_and_family(
 
     previous = entries[-1]
     previous_topic = _git_challenge_topic_key(previous.get("topic")) or None
-    previous_bucket = _git_topic_bucket(str(previous.get("topic") or ""))
+    previous_bucket = git_topic_bucket(str(previous.get("topic") or ""))
     previous_family = normalized_question_family(previous.get("question_family"))
     if not previous_family:
         previous_family = normalized_question_family(family_of(previous))
@@ -324,7 +303,7 @@ def _git_challenge_topic_variety_score(
 ) -> tuple[int, int]:
     topic_key = _git_challenge_topic_key(topic)
     family_hint = _git_challenge_topic_family_hint(topic)
-    bucket = _git_topic_bucket(topic)
+    bucket = git_topic_bucket(topic)
     topic_count = topic_counts.get(topic_key, 0)
     bucket_count = bucket_counts.get(bucket or "", 0)
     family_count = family_counts.get(family_hint, 0) if family_hint else 0
@@ -370,7 +349,7 @@ def _git_challenge_topics_by_variety(
     candidates = [
         topic
         for topic in _git_challenge_opening_topic_candidates(scoped_topics, difficulty=difficulty)
-        if _git_topic_bucket(topic)
+        if git_topic_bucket(topic)
     ]
     if not candidates:
         return [requested_topic] if requested_topic else []
@@ -379,7 +358,7 @@ def _git_challenge_topics_by_variety(
     bucket_counts = _git_challenge_recent_bucket_counts(question_log)
     family_counts = _git_challenge_recent_family_counts(question_log)
     previous_topic, previous_bucket, previous_family = _git_challenge_previous_topic_bucket_and_family(question_log)
-    has_non_local_candidate = any(_git_topic_bucket(topic) != "local_vs_remote" for topic in candidates)
+    has_non_local_candidate = any(git_topic_bucket(topic) != "local_vs_remote" for topic in candidates)
 
     indexed_candidates = list(enumerate(candidates))
     indexed_candidates.sort(
@@ -421,7 +400,7 @@ def git_challenge_fallback_topics(
         if _git_challenge_topic_key(topic) == failed_key:
             continue
 
-        topic_bucket = _git_topic_bucket(topic)
+        topic_bucket = git_topic_bucket(topic)
         has_support = _git_topic_has_source_support(topic, source_text)
         if not has_support:
             logger.info(
@@ -514,7 +493,7 @@ def _git_challenge_alternate_topic(
         for topic in normalized_topics:
             if topic == current_topic:
                 continue
-            if _git_topic_bucket(topic) == bucket:
+            if git_topic_bucket(topic) == bucket:
                 return topic
     return None
 
@@ -543,7 +522,7 @@ def apply_git_challenge_runtime_guard(
     if varied_topic and varied_topic != topic:
         return varied_topic, _git_challenge_safe_generation_difficulty(varied_topic, difficulty)
 
-    topic_bucket = _git_topic_bucket(topic)
+    topic_bucket = git_topic_bucket(topic)
     local_remote_repeat = _git_recent_local_remote_repeat(recent_concepts, recent_families)
     guarded_difficulty = _git_challenge_safe_generation_difficulty(topic, difficulty)
 

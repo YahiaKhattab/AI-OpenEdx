@@ -9,7 +9,7 @@ from app.routers import quiz as routes
 from app.routers.diagnostic import diagnostic_generate
 from app.routers.support import support_similar
 from app.services import next_question, question_bank
-from app.services.git_challenge import is_git_challenge_scope
+from app.courses.csen603.git_challenge import is_git_challenge_scope
 from app.services.session_history import create_session_history
 from app.services.student_state import load_state
 from scripts import fill_question_bank
@@ -144,11 +144,12 @@ def test_starting_level_skips_questions_that_broke_a_style_rule(db, ai):
         ai.extra = {"verified": True, "accepted_via_last_resort": True}
         request = dict(course_id=COURSE, question_index=0, topics=["Recursion"], source_text=RECURSION)
         first = await diagnostic_generate(DiagnosticGenerateRequest(student_id="sara", **request))
+        assert [level for _, level, _ in ai.written] == [2, 1]  # an easier one without doubts would be better
         await diagnostic_generate(DiagnosticGenerateRequest(student_id="omar", **request))
-        assert len(ai.written) == 2
+        assert len(ai.written) == 4
         # Practice may use it.
         assert (await ask("omar", difficulty=first["difficulty"]))["question"]
-        assert len(ai.written) == 2
+        assert len(ai.written) == 4
     asyncio.run(run())
 
 

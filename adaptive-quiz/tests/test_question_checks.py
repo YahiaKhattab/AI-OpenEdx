@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import ai_engine
+from app.ai import providers as ai_providers, question_rules, second_opinion, writer
 
 SOURCE = "A recursive function calls itself. A base case is the condition that stops the recursion. " * 10
 RIGHT = "A base case"
@@ -25,18 +25,18 @@ class Checker:
     def __init__(self, monkeypatch, providers):
         self.providers, self.checks = providers, []
         self.verdict = lambda prompt: self.pick(prompt, RIGHT)
-        real_call = ai_engine._call_model
+        real_call = ai_providers.call_model
 
         async def call(client, provider, model, prompt):
-            if prompt.startswith(ai_engine.CHECK_PROMPT[:40]):
+            if prompt.startswith(second_opinion.CHECK_PROMPT[:40]):
                 self.checks.append((model, prompt))
                 reply = self.verdict(prompt)
                 if isinstance(reply, Exception):
                     raise reply
                 return reply
             return await real_call(client, provider, model, prompt)
-        monkeypatch.setattr(ai_engine, "_call_model", call)
-        monkeypatch.setattr(ai_engine, "VERIFY_QUESTIONS", True)
+        monkeypatch.setattr(ai_providers, "call_model", call)
+        monkeypatch.setattr(second_opinion, "VERIFY_QUESTIONS", True)
 
     @staticmethod
     def pick(prompt, text, **extra):
@@ -52,7 +52,7 @@ def checker(monkeypatch, providers):
 
 
 def generate(**kwargs):
-    return asyncio.run(ai_engine.generate_question("Recursion", 2, SOURCE, **kwargs))
+    return asyncio.run(writer.generate_question("Recursion", 2, SOURCE, **kwargs))
 
 
 def test_good_question_is_accepted_and_marked(checker, providers):
@@ -115,26 +115,26 @@ def test_last_resort_questions_are_checked_too(checker, providers):
 def test_quiz_continues_unmarked_when_no_check_is_possible(checker, providers, reply):
     checker.verdict = lambda prompt: reply
     assert generate()["verified"] is False
-    assert len(checker.checks) == ai_engine.CHECK_MAX_TRIES
+    assert len(checker.checks) == second_opinion.CHECK_MAX_TRIES
 
 
 def test_slow_check_does_not_hold_up_the_learner(checker, monkeypatch):
-    monkeypatch.setattr(ai_engine, "CHECK_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(second_opinion, "CHECK_TIMEOUT_SECONDS", 0.01)
 
     async def slow(*_):
         await asyncio.sleep(5)
-    fast_call = ai_engine._call_model
+    fast_call = ai_providers.call_model
 
     async def call(client, provider, model, prompt):
-        if prompt.startswith(ai_engine.CHECK_PROMPT[:40]):
+        if prompt.startswith(second_opinion.CHECK_PROMPT[:40]):
             return await slow()
         return await fast_call(client, provider, model, prompt)
-    monkeypatch.setattr(ai_engine, "_call_model", call)
+    monkeypatch.setattr(ai_providers, "call_model", call)
     assert generate()["verified"] is False
 
 
 def test_checks_can_be_switched_off(checker, monkeypatch):
-    monkeypatch.setattr(ai_engine, "VERIFY_QUESTIONS", False)
+    monkeypatch.setattr(second_opinion, "VERIFY_QUESTIONS", False)
     assert "verified" not in generate()
     assert checker.checks == []
 
@@ -174,11 +174,11 @@ def hard(checker, providers):
 
 
 def generate_hard():
-    return asyncio.run(ai_engine.generate_question("Requirements", 4, LECTURE * 4))
+    return asyncio.run(writer.generate_question("Requirements", 4, LECTURE * 4))
 
 
 def test_the_example_is_one_the_rules_doubt():
-    _, reasons = ai_engine.validate_question(json.loads(scenario()), LECTURE)
+    _, reasons = question_rules.validate_question(json.loads(scenario()), LECTURE)
     assert set(reasons) == {"unsupported_numeric_detail", "too_many_out_of_source_specifics"}
 
 
@@ -207,21 +207,21 @@ def test_doubted_question_nobody_could_check_waits_as_a_reserve(hard, providers)
 
 
 def test_rules_still_decide_alone_when_checks_are_off(hard, providers, monkeypatch):
-    monkeypatch.setattr(ai_engine, "VERIFY_QUESTIONS", False)
+    monkeypatch.setattr(second_opinion, "VERIFY_QUESTIONS", False)
     generate_hard()
     assert len(providers.calls) == 3
 
 
 def test_course_administration_is_still_refused():
     q = json.loads(scenario(text="Suppose you miss the final exam. Given that, which rule most likely applies?"))
-    assert "admin_question" in ai_engine.validate_question(q, LECTURE)[1]
+    assert "admin_question" in question_rules.validate_question(q, LECTURE)[1]
 
 
 def test_no_new_model_is_tried_after_the_time_limit(hard, providers, monkeypatch):
     hard.verdict = lambda prompt: "no idea"  # keeps every question unconfirmed
-    monkeypatch.setattr(ai_engine, "GENERATION_TIME_LIMIT_SECONDS", 45)
+    monkeypatch.setattr(writer, "GENERATION_TIME_LIMIT_SECONDS", 45)
     clock = iter(range(0, 10_000, 40))
-    monkeypatch.setattr(ai_engine, "time", SimpleNamespace(time=time.time, monotonic=lambda: next(clock)))
+    monkeypatch.setattr(writer, "time", SimpleNamespace(time=time.time, monotonic=lambda: next(clock)))
     assert generate_hard()["question"]
     assert len(providers.calls) < 3
 
@@ -255,20 +255,20 @@ def commits(checker, providers, monkeypatch):
     for name in names:
         providers.reply(f"{name}-model", content=commit_question())
     # Git challenges use their own fixed list of providers.
-    monkeypatch.setattr(ai_engine, "GIT_CHALLENGE_SAFE_PROVIDER_ORDER", list(names))
-    monkeypatch.setattr(ai_engine, "GIT_CHALLENGE_SAFE_MODEL_PREFERENCES", {name: [f"{name}-model"] for name in names})
+    monkeypatch.setattr(ai_providers, "GIT_CHALLENGE_SAFE_PROVIDER_ORDER", list(names))
+    monkeypatch.setattr(ai_providers, "GIT_CHALLENGE_SAFE_MODEL_PREFERENCES", {name: [f"{name}-model"] for name in names})
     checker.verdict = lambda prompt: checker.pick(prompt, COMMIT_ANSWER, about_topic=True)
     return checker
 
 
 def generate_commit_question(profile="default"):
-    return asyncio.run(ai_engine.generate_question(
+    return asyncio.run(writer.generate_question(
         "Commit Quality", 4, GIT_LECTURE, course_id="CSEN603", generation_profile=profile))
 
 
 def test_the_keyword_rule_doubts_a_good_commit_question():
     q = {**json.loads(commit_question())}
-    assert "git_commit_quality_wrong_focus" in ai_engine.validate_question(q, GIT_LECTURE, course_id="CSEN603")[1]
+    assert "git_commit_quality_wrong_focus" in question_rules.validate_question(q, GIT_LECTURE, course_id="CSEN603")[1]
 
 
 @pytest.mark.parametrize("profile", ["default", "git_challenge"])
@@ -282,7 +282,7 @@ def test_question_from_the_stuck_session_is_kept_as_a_reserve(commits, providers
     weak = {"A": COMMIT_ANSWER, "B": "Fix the pipeline", "C": "Update files", "D": "More work"}
     for name in ("first", "second", "third"):
         providers.reply(f"{name}-model", content=commit_question(options=weak))
-    reasons = set(ai_engine.validate_question(json.loads(commit_question(options=weak)), GIT_LECTURE, course_id="CSEN603")[1])
+    reasons = set(question_rules.validate_question(json.loads(commit_question(options=weak)), GIT_LECTURE, course_id="CSEN603")[1])
     assert {"weak_distractors_high_difficulty", "git_commit_quality_wrong_focus"} <= reasons
     result = generate_commit_question("git_challenge")
     assert result["verified"] is True and result["accepted_via_last_resort"] is True
@@ -300,8 +300,8 @@ def test_plain_question_is_used_when_nothing_better_comes(hard, providers):
     plain["question"] = "What is the best classification of an emailed receipt and a 99% availability target?"
     for name in ("first", "second", "third"):
         providers.reply(f"{name}-model", content=json.dumps(plain))
-    reasons = set(ai_engine.validate_question(plain, LECTURE)[1])
-    assert reasons & ai_engine.STYLE_REASONS
+    reasons = set(question_rules.validate_question(plain, LECTURE)[1])
+    assert reasons & writer.STYLE_REASONS
     result = generate_hard()
     assert result["verified"] is True and result["accepted_via_last_resort"] is True
 
@@ -322,7 +322,7 @@ def merge_question(key="A"):
 
 
 def generate_merge_question():
-    return asyncio.run(ai_engine.generate_question("Merge Conflicts", 4, GIT_LECTURE, course_id="CSEN603"))
+    return asyncio.run(writer.generate_question("Merge Conflicts", 4, GIT_LECTURE, course_id="CSEN603"))
 
 
 def test_the_second_ai_overrules_a_git_rule_that_expects_certain_words(checker, providers):
@@ -330,7 +330,7 @@ def test_the_second_ai_overrules_a_git_rule_that_expects_certain_words(checker, 
     for name in ("first", "second", "third"):
         providers.reply(f"{name}-model", content=merge_question())
     checker.verdict = lambda prompt: checker.pick(prompt, STAGED, about_topic=True)
-    reasons = ai_engine.validate_question(json.loads(merge_question()), GIT_LECTURE, course_id="CSEN603")[1]
+    reasons = question_rules.validate_question(json.loads(merge_question()), GIT_LECTURE, course_id="CSEN603")[1]
     assert "git_merge_conflict_logic_failure" in reasons
     assert generate_merge_question()["verified"] is True
     assert len(providers.calls) == 1

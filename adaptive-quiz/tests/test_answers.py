@@ -9,7 +9,8 @@ from app.db import mongodb
 from app.models.quiz import SubmitRequest
 from app.routers import quiz as routes
 from app.routers.support import support_similar
-from app.services import ai_engine, question_writer
+from app.ai import writer
+from app.services import question_writer
 from app.services.session_history import create_session_history
 from app.services.student_state import load_state
 
@@ -119,7 +120,7 @@ def test_question_keeps_the_requested_topic_and_difficulty(providers):
         "options": {"A": "A base case", "B": "A loop", "C": "The heap", "D": "A flag"},
         "correct_answer": "A", "explanation": "The base case stops it.",
         "topic": "recursion (base cases)", "difficulty": "easy"}))
-    question = asyncio.run(ai_engine.generate_question("Recursion", 2, "A base case stops recursion. " * 20))
+    question = asyncio.run(writer.generate_question("Recursion", 2, "A base case stops recursion. " * 20))
     assert (question["topic"], question["difficulty"]) == ("Recursion", 2)
 
 

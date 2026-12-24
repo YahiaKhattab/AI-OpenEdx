@@ -1,6 +1,6 @@
 """Keeps a session varied: which ideas came up recently, and when one may come again."""
 from app.services import question_bank
-from app.services.ai_engine import derive_concept_focus, derive_question_family
+from app.ai.concepts import derive_concept_focus, derive_question_family
 
 CONCEPT_DEDUPE_SESSION_SCAN_LIMIT = 12
 

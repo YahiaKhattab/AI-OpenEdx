@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services import ai_engine
+from app.ai import providers as ai_providers
 
 ROOT = Path(__file__).resolve().parent.parent
 PROVIDER_KEYS = ["GROQ_API_KEY", "GEMINI_API_KEY", "MISTRAL_API_KEY", "OPENROUTER_API_KEY",
@@ -44,13 +44,13 @@ def test_misspelled_mastery_rule_is_refused_at_start():
 
 
 def test_defaults_contain_no_retired_models():
-    used = {model for models in ai_engine.PROVIDER_MODELS.values() for model in models}
-    used |= {m for models in ai_engine.GIT_CHALLENGE_SAFE_MODEL_PREFERENCES.values() for m in models}
-    used |= {m for models in ai_engine.DIAGNOSTIC_PROVIDER_MODEL_PREFERENCES.values() for m in models}
+    used = {model for models in ai_providers.PROVIDER_MODELS.values() for model in models}
+    used |= {m for models in ai_providers.GIT_CHALLENGE_SAFE_MODEL_PREFERENCES.values() for m in models}
+    used |= {m for models in ai_providers.DIAGNOSTIC_PROVIDER_MODEL_PREFERENCES.values() for m in models}
     assert not used & RETIRED
 
 
 def test_every_provider_has_models_in_every_generation_profile():
     for profile in ("default", "diagnostic", "git_challenge"):
-        for provider in ai_engine.PROVIDERS:
-            assert ai_engine._provider_models_for_generation(provider, profile), (provider, profile)
+        for provider in ai_providers.PROVIDERS:
+            assert ai_providers.provider_models_for_generation(provider, profile), (provider, profile)

@@ -36,8 +36,10 @@ import httpx  # noqa: E402
 import pytest  # noqa: E402
 from mongomock_motor import AsyncMongoMockClient  # noqa: E402
 
+from app.ai import cooldowns, second_opinion  # noqa: E402
+from app.ai import providers as ai_providers  # noqa: E402
 from app.db import mongodb  # noqa: E402
-from app.services import ai_engine, next_question, question_writer  # noqa: E402
+from app.services import next_question, question_writer  # noqa: E402
 
 REAL_ASYNC_CLIENT = httpx.AsyncClient
 
@@ -71,19 +73,19 @@ def providers(monkeypatch):
         return REAL_ASYNC_CLIENT(**kwargs)
 
     names = ["first", "second", "third"]
-    monkeypatch.setattr(ai_engine.httpx, "AsyncClient", client)
-    monkeypatch.setattr(ai_engine, "PROVIDER_ORDER", names)
-    monkeypatch.setattr(ai_engine, "DIAGNOSTIC_PROVIDER_PRIORITY", [])
-    monkeypatch.setattr(ai_engine, "PROVIDER_MODELS", {n: [f"{n}-model"] for n in names})
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(ai_providers, "PROVIDER_ORDER", names)
+    monkeypatch.setattr(ai_providers, "DIAGNOSTIC_PROVIDER_PRIORITY", [])
+    monkeypatch.setattr(ai_providers, "PROVIDER_MODELS", {n: [f"{n}-model"] for n in names})
     monkeypatch.setattr(
-        ai_engine,
+        ai_providers,
         "PROVIDERS",
         {n: {"endpoint": f"https://{n}.test/chat", "api_key": "fake"} for n in names},
     )
     # Most tests are about generation. test_question_checks.py turns this on.
-    monkeypatch.setattr(ai_engine, "VERIFY_QUESTIONS", False)
-    for store in ("_PROVIDER_COOLDOWNS", "_MODEL_COOLDOWNS", "_PROVIDER_503_FAILURES"):
-        monkeypatch.setattr(ai_engine, store, {})
+    monkeypatch.setattr(second_opinion, "VERIFY_QUESTIONS", False)
+    for store in ("PROVIDER_COOLDOWNS", "MODEL_COOLDOWNS", "PROVIDER_503_FAILURES"):
+        monkeypatch.setattr(cooldowns, store, {})
     return fake
 
 
@@ -117,8 +119,4 @@ class Writer:
 def ai(monkeypatch):
     writer = Writer()
     monkeypatch.setattr(question_writer, "generate_question", writer)
-
-    async def with_metadata(topic, difficulty, source_text, **_):
-        return await writer(topic, difficulty, source_text), {"used_last_resort": False}
-    monkeypatch.setattr(question_writer, "generate_question_with_metadata", with_metadata)
     return writer

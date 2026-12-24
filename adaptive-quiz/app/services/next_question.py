@@ -7,9 +7,9 @@ from fastapi import HTTPException
 
 from app.models.quiz import GenerateRequest
 from app.services import question_bank
-from app.services.ai_engine import is_csen603_git_workflow_scope
+from app.courses.csen603.course import is_csen603_git_workflow_scope
 from app.services.common import dedupe_keep_order
-from app.services.git_challenge import (
+from app.courses.csen603.git_challenge import (
     apply_git_challenge_runtime_guard,
     build_git_template_fallback_question,
     git_challenge_fallback_topics,

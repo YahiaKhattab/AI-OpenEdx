@@ -18,7 +18,7 @@ from app.services.adaptation import (
 )
 from app.services.challenge import build_challenge_readiness, challenge_not_ready_response
 from app.services.common import dedupe_keep_order
-from app.services.git_challenge import apply_git_challenge_opening_guard
+from app.courses.csen603.git_challenge import apply_git_challenge_opening_guard
 from app.services.lectures import get_content_source_version
 from app.services.recovery import clear_recovery_state
 from app.services.session_history import create_session_history

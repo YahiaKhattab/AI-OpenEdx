@@ -3,11 +3,8 @@ import logging
 import time
 
 from app.services import question_bank
-from app.services.ai_engine import (
-    ensure_question_concept_focus,
-    generate_question,
-    generate_question_with_metadata,
-)
+from app.ai.concepts import ensure_question_concept_focus
+from app.ai.writer import generate_question
 from app.services.question_variety import (
     concept_dedupe_policy,
     concept_of,
@@ -41,7 +38,6 @@ async def _generate_question_with_soft_dedupe(
     git_workflow_scope: bool = False,
     max_live_attempts: int | None = None,
     max_provider_model_attempts: int | None = None,
-    allow_last_resort: bool = True,
     allow_dedupe_relaxation: bool = True,
     question_position: int | None = None,
 ) -> dict:
@@ -68,7 +64,6 @@ async def _generate_question_with_soft_dedupe(
             course_id=course_id,
             generation_profile=generation_profile,
             max_provider_model_attempts=max_provider_model_attempts,
-            allow_last_resort=allow_last_resort,
         )
         question = ensure_question_concept_focus(question, course_id=course_id)
         question_hash = hash_of(question)
@@ -284,72 +279,26 @@ async def generate_diagnostic_question_with_fallback(
     source_text: str,
     course_id: str | None = None,
 ) -> dict:
-    async def _attempt_with_budget(target_difficulty: int) -> tuple[str, dict | None, dict | None]:
+    """A question for the starting level. One level easier is better than a question with doubts."""
+    with_doubts = None
+    for level in dict.fromkeys((int(difficulty), max(1, int(difficulty) - 1))):
         try:
-            question, metadata = await generate_question_with_metadata(
+            question = await generate_question(
                 topic=topic,
-                difficulty=target_difficulty,
+                difficulty=level,
                 source_text=source_text,
                 course_id=course_id,
                 max_provider_model_attempts=DIAGNOSTIC_FAST_PATH_MAX_ATTEMPTS,
-                allow_internal_fallback=False,
+                allow_easier=False,
                 generation_profile="diagnostic",
             )
         except ValueError:
-            logger.info(
-                "[DIAG] Planned difficulty budget exhausted topic=%s difficulty=%s",
-                topic,
-                target_difficulty,
-            )
-            return "failure", None, None
-
-        is_clean = not metadata.get("used_last_resort")
-        logger.info(
-            "[DIAG] Diagnostic fast-path success topic=%s difficulty=%s clean=%s",
-            topic,
-            int(question.get("difficulty", target_difficulty)),
-            is_clean,
-        )
-        return ("clean" if is_clean else "reserve"), question, metadata
-
-    planned_outcome, planned_question, planned_metadata = await _attempt_with_budget(int(difficulty))
-    if planned_outcome == "clean" and planned_question is not None:
-        return planned_question
-
-    lower_difficulty = max(1, int(difficulty) - 1)
-    if lower_difficulty < int(difficulty):
-        retry_reason = "last_resort" if planned_outcome == "reserve" else "budget_exhausted"
-        logger.info(
-            "[DIAG] Retrying lower difficulty topic=%s from=%s to=%s reason=%s",
-            topic,
-            difficulty,
-            lower_difficulty,
-            retry_reason,
-        )
-        lower_outcome, lower_question, lower_metadata = await _attempt_with_budget(lower_difficulty)
-        if lower_outcome == "clean" and lower_question is not None:
-            logger.info(
-                "[DIAG] Lower-difficulty fallback succeeded topic=%s difficulty=%s",
-                topic,
-                int(lower_question.get("difficulty", lower_difficulty)),
-            )
-            return lower_question
-        if lower_outcome == "reserve" and lower_question is not None:
-            logger.info(
-                "[DIAG] Using reserve candidate topic=%s difficulty=%s source=%s",
-                topic,
-                int(lower_question.get("difficulty", lower_difficulty)),
-                (lower_metadata or {}).get("source", "unknown"),
-            )
-            return lower_question
-
-    if planned_outcome == "reserve" and planned_question is not None:
-        logger.info(
-            "[DIAG] Using reserve candidate topic=%s difficulty=%s source=%s",
-            topic,
-            int(planned_question.get("difficulty", difficulty)),
-            (planned_metadata or {}).get("source", "unknown"),
-        )
-        return planned_question
-
-    raise ValueError(f"Diagnostic generation failed at difficulty {difficulty}.")
+            logger.info("[DIAG] No question topic=%s difficulty=%s", topic, level)
+            continue
+        if not question["accepted_via_last_resort"]:
+            return question
+        with_doubts = question
+    if with_doubts is None:
+        raise ValueError(f"Diagnostic generation failed at difficulty {difficulty}.")
+    logger.info("[DIAG] Using reserve candidate topic=%s difficulty=%s", topic, with_doubts["difficulty"])
+    return with_doubts
