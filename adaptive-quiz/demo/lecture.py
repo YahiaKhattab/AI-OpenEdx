@@ -1,4 +1,4 @@
-"""A small lecture with hand-written questions, so the quiz can be tried without an AI key."""
+"""A small lecture with prepared questions, so the quiz can be tried without an AI key."""
 
 COURSE = {"course_id": "DEMO", "course_name": "Demo: Algorithms"}
 TITLE = "Searching and sorting"

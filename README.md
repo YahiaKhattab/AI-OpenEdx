@@ -94,7 +94,7 @@ docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build --det
 docker compose -f docker-compose.yml -f docker-compose.demo.yml exec backend python -m demo.play_quiz
 ```
 
-It plays one short quiz in the terminal and prints how the level moves. A small demo AI with 17 questions I wrote by hand takes the place of a real one, so this shows how the quiz adapts and not how good AI questions are.
+It plays one short quiz in the terminal and prints how the level moves. A small demo AI with 17 prepared questions takes the place of a real one, so this shows how the quiz adapts and not how good AI questions are.
 
 To remove it again:
 

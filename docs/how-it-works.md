@@ -16,12 +16,12 @@ The quiz knows which topic and difficulty it wants. It takes the first of these 
 
 ```mermaid
 flowchart TD
-    want[Topic and difficulty] --> bank{"Saved question this<br>student has not seen?"}
+    want[Topic and difficulty] --> bank(["Saved question this<br>student has not seen?"])
     bank -- yes --> show[Show it]
     bank -- no --> write["Ask an AI to write one"]
-    write --> check{"Passes the rules and<br>the second model?"}
+    write --> check(["Passes the rules and<br>the second model?"])
     check -- yes --> save[Save it for everyone] --> show
-    check -- no --> next{"Another model to try,<br>and time left?"}
+    check -- no --> next(["Another model to try,<br>and time left?"])
     next -- yes --> write
     next -- no --> near["Closest saved question<br>on these topics"] --> show
 ```

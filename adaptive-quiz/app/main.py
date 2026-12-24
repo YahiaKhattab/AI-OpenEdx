@@ -28,7 +28,7 @@ app = FastAPI(
     lifespan=lifespan,
     title="Adaptive Quiz API",
     description="AI-powered adaptive quiz backend for Open edX",
-    version="0.1.0",
+    version="1.0.0",
     redoc_url=None,
 )
 app.middleware("http")(guard)
