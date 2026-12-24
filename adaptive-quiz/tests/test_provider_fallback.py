@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from app.ai import explanations, lecture_details, providers as ai_providers, writer
+from app.ai import cooldowns, explanations, lecture_details, providers as ai_providers, writer
 from tests.conftest import REAL_ASYNC_CLIENT
 
 SOURCE = "A recursive function calls itself. A base case is the condition that stops the recursion. " * 10
@@ -124,3 +124,24 @@ def test_a_provider_that_never_finishes_its_answer_is_left_behind(providers, mon
     question = asyncio.run(asyncio.wait_for(generate(), 5))
     assert question["correct_answer"] in question["options"]
     assert set(providers.calls) == {"first-model", "second-model"}
+
+
+@pytest.mark.parametrize("message, seconds", [
+    ("Please try again in 697.5ms. Need more tokens?", 1), ("Please try again in 9.2325s. Need", 10),
+    ("try again in 1m4.2s", 65), ("try again in 7m", 420), ("Please try again in 1h5m30s.", 3930),
+    ("Please retry in 28.4s.", 29), ("busy", None), ("in 3 days", None), ("in many places", None), ("", None)])
+def test_the_waiting_time_is_read_from_the_error(message, seconds):
+    assert cooldowns.extract_retry_after_seconds(message) == seconds
+
+
+def test_a_provider_that_is_ready_again_in_a_moment_is_asked_again(providers, monkeypatch):
+    """Groq said "in 697.5ms" and was left out for a whole minute."""
+    pauses = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+        providers.reply("first-model", content=QUESTION)
+    monkeypatch.setattr(ai_providers.asyncio, "sleep", sleep)
+    providers.reply("first-model", status=429, error="Please try again in 697.5ms.")
+    assert asyncio.run(generate())
+    assert (pauses, providers.calls) == ([1], ["first-model", "first-model"])

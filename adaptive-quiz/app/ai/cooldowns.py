@@ -126,26 +126,13 @@ def _set_model_cooldown(provider_name: str, model: str, seconds: int, reason: st
 
 
 def extract_retry_after_seconds(message: str) -> int | None:
-    if not message:
+    """The waiting time a provider asks for: "in 697.5ms", "in 9.2s", "in 7m12s" or "in 1h5m"."""
+    number = r"(\d+(?:\.\d+)?)"
+    match = re.search(rf"\bin\s+(?=\d)(?:{number}h)?\s*(?:{number}m(?!s))?\s*(?:{number}s|{number}ms)?\b", message or "", re.I)
+    if not match or not any(match.groups()):
         return None
-
-    match = re.search(
-        r"\bin\s+(?:(?P<minutes>\d+(?:\.\d+)?)m)?\s*(?P<seconds>\d+(?:\.\d+)?)s\b",
-        message,
-        re.IGNORECASE,
-    )
-    if match:
-        minutes = float(match.group("minutes") or 0)
-        seconds = float(match.group("seconds") or 0)
-        total_seconds = minutes * 60 + seconds
-        return max(1, math.ceil(total_seconds))
-
-    match = re.search(r"\bin\s+(?P<minutes>\d+(?:\.\d+)?)m\b", message, re.IGNORECASE)
-    if match:
-        minutes = float(match.group("minutes"))
-        return max(1, math.ceil(minutes * 60))
-
-    return None
+    hours, minutes, seconds, milliseconds = (float(value or 0) for value in match.groups())
+    return max(1, math.ceil(hours * 3600 + minutes * 60 + seconds + milliseconds / 1000))
 
 
 def _is_openrouter_daily_limit(message: str) -> bool:
