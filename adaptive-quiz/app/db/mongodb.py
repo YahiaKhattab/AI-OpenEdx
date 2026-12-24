@@ -51,7 +51,6 @@ async def connect_db():
     print("✅ Connected to MongoDB")
 
 async def close_db():
-    global client
     if client:
         client.close()
         print("🔌 MongoDB connection closed")

@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -7,14 +8,24 @@ from fastapi.responses import FileResponse
 
 from app.db.mongodb import close_db, connect_db
 from app.db.sqlite import init_sqlite
-from app.routers import analytics, events, question_bank, quiz
+from app.routers import analytics, content, diagnostic, events, mistake_journal, question_bank, quiz, sessions, support
 from app.security import guard
 
 logging.basicConfig(level=logging.INFO)
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await connect_db()
+    await init_sqlite()
+    yield
+    await close_db()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Adaptive Quiz API",
     description="AI-powered adaptive quiz backend for Open edX",
     version="0.1.0",
@@ -34,19 +45,8 @@ app.add_middleware(
 )
 
 
-@app.on_event("startup")
-async def startup():
-    await connect_db()
-    await init_sqlite()
-
-@app.on_event("shutdown")
-async def shutdown():
-    await close_db()
-
-app.include_router(quiz.router)
-app.include_router(question_bank.router)
-app.include_router(events.router)
-app.include_router(analytics.router)
+for part in (quiz, sessions, diagnostic, support, content, mistake_journal, question_bank, events, analytics):
+    app.include_router(part.router)
 
 
 @app.get("/tracker.js", include_in_schema=False)

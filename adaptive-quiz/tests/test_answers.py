@@ -4,26 +4,21 @@ import json
 
 import pytest
 from fastapi import HTTPException
-from mongomock_motor import AsyncMongoMockClient
 
 from app.db import mongodb
 from app.models.quiz import SubmitRequest
 from app.routers import quiz as routes
-from app.services import ai_engine
+from app.routers.support import support_similar
+from app.services import ai_engine, question_writer
+from app.services.session_history import create_session_history
+from app.services.student_state import load_state
 
 TOPICS = ["Recursion", "Sorting"]
 
 
-@pytest.fixture
-def db(monkeypatch):
-    database = AsyncMongoMockClient().adaptive_quiz
-    monkeypatch.setattr(mongodb, "db", database)
-    return database
-
-
 async def new_session(target=2):
-    state = await routes._get_state("student", "course", TOPICS)
-    session_id = await routes._create_session_history(
+    state = await load_state("student", "course", TOPICS)
+    session_id = await create_session_history(
         student_id="student", course_id="course", session_topics=TOPICS,
         mastery_before=dict(state["topic_mastery"]), start_difficulty=2, target_questions=target,
         selected_content_ids=[], selected_content_titles=[], selected_mode="normal_practice",
@@ -173,17 +168,17 @@ def test_indexes_cover_the_frequent_lookups(db):
 def test_every_question_is_sent_with_the_learners_level_in_its_topic(db, monkeypatch):
     async def next_question(req):
         return {"question": "?", "topic": req.topic, "difficulty": 1}
-    monkeypatch.setattr(routes, "_next_question", next_question)
+    monkeypatch.setattr(routes, "next_question", next_question)
 
     async def similar(**kwargs):
         return {"question": "?", "topic": kwargs["topic"], "difficulty": 1}
-    monkeypatch.setattr(routes, "generate_question", similar)
+    monkeypatch.setattr(question_writer, "generate_question", similar)
 
     async def run():
         session_id = await new_session()
         changed = await routes.submit(answer(session_id, difficulty=5))
         for topic, level in (("Recursion", changed.updated_mastery), ("Never seen", 0.5)):
             request = routes.GenerateRequest(student_id="student", course_id="course", topic=topic, source_text="x")
-            for route in (routes.generate, routes.support_similar):
+            for route in (routes.generate, support_similar):
                 assert (await route(request))["topic_mastery"] == pytest.approx(level)
     asyncio.run(run())

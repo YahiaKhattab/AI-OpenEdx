@@ -3,55 +3,21 @@ import asyncio
 
 import pytest
 from fastapi import HTTPException
-from mongomock_motor import AsyncMongoMockClient
 
-from app.db import mongodb
 from app.models.quiz import DiagnosticGenerateRequest, GenerateRequest
 from app.routers import quiz as routes
-from app.services import question_bank
+from app.routers.diagnostic import diagnostic_generate
+from app.routers.support import support_similar
+from app.services import next_question, question_bank
+from app.services.git_challenge import is_git_challenge_scope
+from app.services.session_history import create_session_history
+from app.services.student_state import load_state
 from scripts import fill_question_bank
 from tests.test_answers import answer
 
 RECURSION = "A recursive function calls itself. A base case stops the recursion. " * 5
 SORTING = "Merge sort splits the list, sorts both halves and merges them. " * 5
 COURSE = "course"
-
-
-@pytest.fixture
-def db(monkeypatch):
-    database = AsyncMongoMockClient().adaptive_quiz
-    monkeypatch.setattr(mongodb, "db", database)
-    monkeypatch.setattr(routes, "_QUESTION_WORK", {})
-    return database
-
-
-class Writer:
-    """Stands in for the AI: writes a new numbered question each time."""
-
-    def __init__(self):
-        self.written, self.extra, self.fail, self.delay = [], {"verified": True}, False, 0
-
-    async def __call__(self, topic, difficulty, source_text, **_):
-        self.written.append((topic, difficulty, source_text))
-        number = len(self.written)
-        await asyncio.sleep(self.delay)
-        if self.fail:
-            raise ValueError("every AI is busy")
-        return {
-            "question": f"Question {number} about {topic}?", "correct_answer": "A", "explanation": "Because.",
-            "options": {"A": f"Right {number}", "B": "x", "C": "y", "D": "z"},
-            "topic": topic, "difficulty": difficulty, "accepted_via_last_resort": False, **self.extra}
-
-
-@pytest.fixture
-def ai(monkeypatch):
-    writer = Writer()
-    monkeypatch.setattr(routes, "generate_question", writer)
-
-    async def with_metadata(topic, difficulty, source_text, **_):
-        return await writer(topic, difficulty, source_text), {"used_last_resort": False}
-    monkeypatch.setattr(routes, "generate_question_with_metadata", with_metadata)
-    return writer
 
 
 async def add_lectures(db):
@@ -166,7 +132,7 @@ def test_starting_level_questions_are_shared_too(db, ai):
     async def run():
         await add_lectures(db)
         for student in ("sara", "omar"):
-            await routes.diagnostic_generate(DiagnosticGenerateRequest(
+            await diagnostic_generate(DiagnosticGenerateRequest(
                 student_id=student, course_id=COURSE, question_index=0, topics=["Recursion"], source_text=RECURSION))
         assert len(ai.written) == 1
     asyncio.run(run())
@@ -177,8 +143,8 @@ def test_starting_level_skips_questions_that_broke_a_style_rule(db, ai):
         await add_lectures(db)
         ai.extra = {"verified": True, "accepted_via_last_resort": True}
         request = dict(course_id=COURSE, question_index=0, topics=["Recursion"], source_text=RECURSION)
-        first = await routes.diagnostic_generate(DiagnosticGenerateRequest(student_id="sara", **request))
-        await routes.diagnostic_generate(DiagnosticGenerateRequest(student_id="omar", **request))
+        first = await diagnostic_generate(DiagnosticGenerateRequest(student_id="sara", **request))
+        await diagnostic_generate(DiagnosticGenerateRequest(student_id="omar", **request))
         assert len(ai.written) == 2
         # Practice may use it.
         assert (await ask("omar", difficulty=first["difficulty"]))["question"]
@@ -190,7 +156,7 @@ def test_similar_question_is_new_to_the_learner(db, ai):
     async def run():
         await add_lectures(db)
         shown = await ask("sara")
-        similar = await routes.support_similar(GenerateRequest(
+        similar = await support_similar(GenerateRequest(
             student_id="sara", course_id=COURSE, topic="Recursion", difficulty=2, source_text=RECURSION))
         assert similar["question"] != shown["question"]
         assert (await ask("sara"))["question"] not in {shown["question"], similar["question"]}
@@ -201,8 +167,8 @@ def test_similar_question_is_new_to_the_learner(db, ai):
 
 async def start_session(db, target=5):
     lecture = await db.course_content.find_one({"title": "L1"})
-    state = await routes._get_state("student", COURSE, ["Recursion"])
-    return await routes._create_session_history(
+    state = await load_state("student", COURSE, ["Recursion"])
+    return await create_session_history(
         student_id="student", course_id=COURSE, session_topics=["Recursion"],
         mastery_before=dict(state["topic_mastery"]), start_difficulty=2, target_questions=target,
         selected_content_ids=[str(lecture["_id"])], selected_content_titles=["L1"], selected_mode="normal_practice",
@@ -264,9 +230,9 @@ def test_slow_question_is_not_started_twice(db, ai, monkeypatch):
     async def run():
         await add_lectures(db)
         session_id = await start_session(db)
-        monkeypatch.setattr(routes, "REPLY_WITHIN_SECONDS", 0.02)
+        monkeypatch.setattr(next_question, "REPLY_WITHIN_SECONDS", 0.02)
         ai.delay = 0.05
-        assert await ask(session_id=session_id) == routes.STILL_PREPARING
+        assert await ask(session_id=session_id) == next_question.STILL_PREPARING
         await asyncio.sleep(0.05)
         assert (await ask(session_id=session_id))["question"] == "Question 1 about Recursion?"
         assert len(ai.written) == 1
@@ -291,7 +257,7 @@ def test_similar_question_is_not_the_prepared_one(db, ai):
         session_id = await start_session(db)
         result = await routes.submit(answer(session_id))
         await asyncio.sleep(0.01)
-        similar = await routes.support_similar(GenerateRequest(
+        similar = await support_similar(GenerateRequest(
             student_id="student", course_id=COURSE, topic=result.next_topic, difficulty=result.next_difficulty,
             source_text=RECURSION))
         served = await ask(topic=result.next_topic, difficulty=result.next_difficulty, session_id=session_id)
@@ -337,7 +303,7 @@ GIT_TOPICS = ["Local vs Remote Repository", "Commit Quality", "Merge Conflicts"]
 async def start_git_challenge(db):
     lecture = await db.course_content.insert_one({
         "course_id": GIT_COURSE, "active": True, "title": "Git", "topics": GIT_TOPICS, "source_text": GIT_TEXT})
-    return await routes._create_session_history(
+    return await create_session_history(
         student_id="student", course_id=GIT_COURSE, session_topics=GIT_TOPICS,
         mastery_before={topic: 0.8 for topic in GIT_TOPICS}, start_difficulty=4, target_questions=5,
         selected_content_ids=[str(lecture.inserted_id)], selected_content_titles=["Git"], selected_mode="challenge",
@@ -359,7 +325,7 @@ def ask_git(result, session_id):
 def test_git_challenge_prepares_its_next_question_too(db, ai):
     async def run():
         session_id = await start_git_challenge(db)
-        assert routes._is_git_challenge_scope(GIT_COURSE, GIT_TEXT, "challenge")
+        assert is_git_challenge_scope(GIT_COURSE, GIT_TEXT, "challenge")
         result = await routes.submit(git_answer(session_id))
         await asyncio.sleep(0.02)
         assert len(ai.written) == 1

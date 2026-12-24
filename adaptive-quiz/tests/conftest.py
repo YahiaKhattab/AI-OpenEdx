@@ -3,6 +3,7 @@
 Tests never touch the network, a real database or real API keys. The fake values
 below are set before the app is imported, so a developer's own .env is ignored.
 """
+import asyncio
 import json
 import os
 
@@ -33,8 +34,10 @@ os.environ.update(FAKE_ENV)
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
+from mongomock_motor import AsyncMongoMockClient  # noqa: E402
 
-from app.services import ai_engine  # noqa: E402
+from app.db import mongodb  # noqa: E402
+from app.services import ai_engine, next_question, question_writer  # noqa: E402
 
 REAL_ASYNC_CLIENT = httpx.AsyncClient
 
@@ -82,3 +85,40 @@ def providers(monkeypatch):
     for store in ("_PROVIDER_COOLDOWNS", "_MODEL_COOLDOWNS", "_PROVIDER_503_FAILURES"):
         monkeypatch.setattr(ai_engine, store, {})
     return fake
+
+
+@pytest.fixture
+def db(monkeypatch):
+    database = AsyncMongoMockClient().adaptive_quiz
+    monkeypatch.setattr(mongodb, "db", database)
+    monkeypatch.setattr(next_question, "QUESTION_WORK", {})
+    return database
+
+
+class Writer:
+    """Stands in for the AI: writes a new numbered question each time."""
+
+    def __init__(self):
+        self.written, self.extra, self.fail, self.delay = [], {"verified": True}, False, 0
+
+    async def __call__(self, topic, difficulty, source_text, **_):
+        self.written.append((topic, difficulty, source_text))
+        number = len(self.written)
+        await asyncio.sleep(self.delay)
+        if self.fail:
+            raise ValueError("every AI is busy")
+        return {
+            "question": f"Question {number} about {topic}?", "correct_answer": "A", "explanation": "Because.",
+            "options": {"A": f"Right {number}", "B": "x", "C": "y", "D": "z"},
+            "topic": topic, "difficulty": difficulty, "accepted_via_last_resort": False, **self.extra}
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    writer = Writer()
+    monkeypatch.setattr(question_writer, "generate_question", writer)
+
+    async def with_metadata(topic, difficulty, source_text, **_):
+        return await writer(topic, difficulty, source_text), {"used_last_resort": False}
+    monkeypatch.setattr(question_writer, "generate_question_with_metadata", with_metadata)
+    return writer

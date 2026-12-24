@@ -1410,6 +1410,8 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
     btn.textContent = action.label;
     btn.setAttribute('data-default-label', action.label);
     btn.setAttribute('data-aq-action', action.id);
+    // The names the usage tracker has always counted, so new and old numbers can be compared.
+    if (action.trackLabel) btn.setAttribute('data-track-label', action.trackLabel);
     btn.onclick = function () {
       action.handler(btn);
     };
@@ -1568,6 +1570,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       actions.explain_simpler = {
         id: 'explain_simpler',
         label: 'Use an analogy',
+        trackLabel: 'Explain with an analogy',
         handler: function (btn) { handleExplainSimpler(btn); }
       };
     }
@@ -1576,6 +1579,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       actions.step_by_step_explanation = {
         id: 'step_by_step_explanation',
         label: 'Step by step',
+        trackLabel: 'Work through step by step',
         handler: function (btn) { handleStepByStepExplanation(btn); }
       };
     }
@@ -1584,6 +1588,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       actions.concept_bridge = {
         id: 'concept_bridge',
         label: 'Link to an earlier topic',
+        trackLabel: 'Connect the concepts',
         handler: function (btn) { handleConceptBridge(btn); }
       };
     }
@@ -1592,6 +1597,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       actions.one_more_like_this = {
         id: 'one_more_like_this',
         label: 'Similar question',
+        trackLabel: 'One more question like this',
         handler: function () { handleSimilarQuestion(); }
       };
     }
@@ -1600,6 +1606,7 @@ function AdaptiveQuizXBlock(runtime, element, initArgs) {
       actions.start_recovery = {
         id: 'start_recovery',
         label: 'Try a guided step',
+        trackLabel: 'Try guided step',
         handler: function () { handleStartRecoveryStep(); }
       };
       actions.continue_normally = {

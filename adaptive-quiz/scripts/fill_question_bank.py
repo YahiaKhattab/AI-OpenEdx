@@ -11,8 +11,8 @@ import argparse
 import asyncio
 
 from app.db import mongodb
-from app.routers.quiz import _write_question
 from app.services import question_bank
+from app.services.question_writer import write_question
 
 LEVELS = (1, 2, 3, 4, 5)
 FAILURES_BEFORE_STOPPING = 3
@@ -53,7 +53,7 @@ async def fill(course_id: str, *, limit: int, per_level: int, pause: float) -> i
         name = f"{gap['topic']}, difficulty {gap['difficulty']}"
         size = await mongodb.get_db().question_bank.count_documents({})
         try:
-            question = await _write_question(
+            question = await write_question(
                 student_id="", course_id=course_id, topic=gap["topic"],
                 difficulty=gap["difficulty"], source_text=gap["source_text"])
             problem = "no second AI was free to check it" if question.get("verified") is False else ""

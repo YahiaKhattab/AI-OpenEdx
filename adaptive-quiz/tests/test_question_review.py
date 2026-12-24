@@ -6,10 +6,10 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.models.question_bank import QuestionEdit, QuestionReport, QuestionVisibility
+from app.routers import content
 from app.routers import question_bank as review
-from app.routers import quiz as routes
 from app.services import question_bank
-from tests.test_question_bank import COURSE, RECURSION, add_lectures, ai, ask, db  # noqa: F401
+from tests.test_question_bank import COURSE, RECURSION, add_lectures, ask
 
 FIXED = {"question": "What stops a recursion?", "correct_answer": "B", "explanation": "The base case does.",
          "options": {"A": "A loop", "B": "The base case", "C": "The stack", "D": "Nothing"}}
@@ -148,7 +148,7 @@ def test_questions_about_an_old_lecture_text_are_not_listed(db, ai):
 def test_a_lecture_can_be_added_while_every_ai_is_busy(monkeypatch):
     async def busy(_):
         raise ValueError("every AI is busy")
-    monkeypatch.setattr(routes, "extract_content_metadata", busy)
-    reply = asyncio.run(routes.parse_content({"raw_text": RECURSION}))
+    monkeypatch.setattr(content, "extract_content_metadata", busy)
+    reply = asyncio.run(content.parse_content({"raw_text": RECURSION}))
     assert reply["ai_failed"] and reply["extracted"]["topics"] == []
     assert reply["extracted"]["source_text"] == RECURSION.strip()

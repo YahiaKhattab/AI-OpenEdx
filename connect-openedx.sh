@@ -20,9 +20,9 @@ docker info > /dev/null 2>&1 || stop "Docker is not running. Start Docker Deskto
 
 step "1. Copying Tutor's current settings to $BACKUP"
 (umask 077 && mkdir -p "$BACKUP" && cp "$(tutor config printroot)/config.yml" "$BACKUP/")
-# Files that were changed by hand inside the containers would get lost when they are created again.
+# Page templates that were changed by hand inside the containers would get lost when they are created again.
 for container in tutor_local-lms-1 tutor_local-cms-1; do
-    { docker diff "$container" 2> /dev/null || true; } | sed -n 's/^[AC] \(\/openedx\/.*\.html\)$/\1/p' | while read -r file; do
+    { docker diff "$container" 2> /dev/null || true; } | sed -n 's/^[AC] \(\/openedx\/\(edx-platform\/[a-z]*\/templates\|themes\)\/.*\.html\)$/\1/p' | while read -r file; do
         mkdir -p "$BACKUP/$container$(dirname "$file")"
         docker cp "$container:$file" "$BACKUP/$container$file" > /dev/null
         echo "$container:$file" >> "$BACKUP/changed-by-hand"
@@ -56,17 +56,22 @@ tutor local start --detach
 tutor local exec lms sh -c "cd $IN_CONTAINER && python setup.py --quiet egg_info"
 if [ -f "$BACKUP/changed-by-hand" ]; then
     while read -r place; do
-        docker cp "$BACKUP/${place%%:*}${place#*:}" "$place" > /dev/null
-        echo "Put back: ${place#*:}"
+        if docker cp "$BACKUP/${place%%:*}${place#*:}" "$place" > /dev/null; then
+            echo "Put back: ${place#*:}"
+        else
+            echo "Could not put back ${place#*:}. A copy is in $BACKUP."
+        fi
     done < "$BACKUP/changed-by-hand"
 fi
 tutor local restart lms cms
 
 step "5. Checking"
-if tutor local exec lms ./manage.py lms shell -c \
-    "from xblock.core import XBlock; print('XBLOCK', XBlock.load_class('adaptivequiz').__name__)" 2> /dev/null | grep -q "XBLOCK AdaptiveQuizXBlock"; then
+found="$(tutor local exec lms ./manage.py lms shell -c \
+    "from xblock.core import XBlock; print('XBLOCK', XBlock.load_class('adaptivequiz').__name__)" 2>&1 || true)"
+if [[ "$found" == *"XBLOCK AdaptiveQuizXBlock"* ]]; then
     echo "Open edX uses the XBlock from this folder. Now start the backend."
 else
+    tail -n 5 <<< "$found"
     echo "Open edX does not find the XBlock yet. To go back to the old settings:"
     echo "  cp $BACKUP/config.yml \"\$(tutor config printroot)/\" && tutor config save && tutor local start --detach"
     exit 1

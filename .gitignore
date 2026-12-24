@@ -8,8 +8,9 @@ __pycache__/
 # Node
 node_modules/
 
-# OS
+# OS and editor
 .DS_Store
+.vscode/
 
 
 # Local data + env backups
