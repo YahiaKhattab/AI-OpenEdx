@@ -8,6 +8,7 @@ import os
 
 FAKE_ENV = {
     "MONGODB_URI": "mongodb://127.0.0.1:1/never-used",
+    "BACKEND_SECRET": "test-secret-with-enough-letters",
     "GROQ_API_KEY": "fake",
     "GEMINI_API_KEY": "fake",
     "MISTRAL_API_KEY": "fake",

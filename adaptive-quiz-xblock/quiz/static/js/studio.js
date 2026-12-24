@@ -600,6 +600,11 @@ function AdaptiveQuizStudio(runtime, element, initArgs) {
   var settingsForm = $('#aqs-settings');
   var SETTINGS = ['display_name', 'max_questions', 'course_id', 'backend_url'];
 
+  if (settings.address_is_fixed) {
+    settingsForm.elements.backend_url.disabled = true;
+    $('#aqs-set-url-hint').textContent = 'Set by the administrator for the whole site.';
+  }
+
   function openSettings() {
     SETTINGS.forEach(function (name) { settingsForm.elements[name].value = settings[name]; });
     $('#aqs-settings-status').textContent = '';
@@ -621,11 +626,13 @@ function AdaptiveQuizStudio(runtime, element, initArgs) {
       [settingsForm.elements.backend_url, /^https?:\/\/[^\s/]+/.test(values.backend_url), 'The address must start with http:// or https://.']
     ])) return;
     $('#aqs-save-settings').disabled = true;
-    post('studio_submit', values).then(function (reply) {
+    var changed = Object.assign({}, values);
+    if (settings.address_is_fixed) delete changed.backend_url;
+    post('studio_submit', changed).then(function (reply) {
       $('#aqs-save-settings').disabled = false;
       if (!reply.success) { showText('#aqs-settings-error', reply.error); return; }
       if (values.course_id !== settings.course_id) lectures = [];
-      settings = values;
+      settings = Object.assign({}, settings, values);
       startEditing(settingsForm);
       show('#aqs-unsaved', false);
       $('#aqs-settings-status').textContent = 'Saved.';

@@ -325,6 +325,13 @@
   font: 400 16px/1.45 var(--aq-font);
 }
 
+#aq-root.aqs input:disabled:not([type="radio"], [type="checkbox"], [type="file"]) {
+  border-color: var(--aq-border);
+  background-color: var(--aq-panel);
+  color: var(--aq-soft);
+  opacity: 1;
+}
+
 #aq-root.aqs select {
   appearance: auto;
 }

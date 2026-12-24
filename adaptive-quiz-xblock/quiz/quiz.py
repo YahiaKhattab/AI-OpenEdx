@@ -63,6 +63,7 @@ def author_only(handler):
 
 @XBlock.wants("user")
 @XBlock.wants("studio_user_permissions")
+@XBlock.wants("settings")
 class AdaptiveQuizXBlock(XBlock):
     """
     AI-Powered Adaptive Quiz XBlock.
@@ -83,6 +84,9 @@ class AdaptiveQuizXBlock(XBlock):
       - session_topics  (topics available this session, serialized JSON list)
       - session_source_text    (source text chosen for this session)
     """
+
+    # Where the site's administrator keeps this block's private settings (tutor-plugin/adaptivequiz.yml).
+    block_settings_key = "adaptivequiz"
 
     # ------------------------------------------------------------------ #
     # Instructor-facing fields (Scope.settings = editable in Studio)      #
@@ -105,7 +109,7 @@ help="Default fallback course identifier used if no learner-selected course is a
         display_name="Backend URL",
         default=DEFAULT_BACKEND_URL,
         scope=Scope.settings,
-        help="Base URL of the FastAPI adaptive quiz backend (no trailing slash).",
+        help="Only used when the site's administrator has not set an address for the quiz backend.",
     )
 
     max_questions = Integer(
@@ -161,9 +165,18 @@ help="Default fallback course identifier used if no learner-selected course is a
             return text
         return text[:limit] + "..."
 
+    def _site_settings(self):
+        """The backend's address and secret, set once for the whole site."""
+        service = self.runtime.service(self, "settings")
+        return (service.get_settings_bucket(self) if service else None) or {}
+
     def _api(self, path, method="POST", payload=None, timeout=30, return_error_payload=False):
         """Make a synchronous call to the FastAPI backend."""
-        url = f"{self.backend_url}{path}"
+        site = self._site_settings()
+        address = site.get("BACKEND_URL")
+        url = f"{address or self.backend_url}{path}"
+        # Course authors can change backend_url, so the secret only goes to the administrator's address.
+        headers = {"X-Backend-Secret": site.get("BACKEND_SECRET", "")} if address else {}
 
         def _error_response(error, failure_type, status_code=None):
             if not return_error_payload:
@@ -179,9 +192,9 @@ help="Default fallback course identifier used if no learner-selected course is a
 
         try:
             if method == "GET":
-                resp = requests.get(url, timeout=timeout)
+                resp = requests.get(url, headers=headers, timeout=timeout)
             else:
-                resp = requests.post(url, json=payload, timeout=timeout)
+                resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
         except requests.Timeout as exc:
             log.error("Backend call timeout [%s %s timeout=%ss]: %s", method, url, timeout, exc)
             return _error_response("Quiz backend timed out. Please try again.", "timeout")
@@ -320,8 +333,9 @@ help="Default fallback course identifier used if no learner-selected course is a
         frag.initialize_js("AdaptiveQuizStudio", {
             "display_name": self.display_name,
             "course_id": self.course_id,
-            "backend_url": self.backend_url,
+            "backend_url": self._site_settings().get("BACKEND_URL") or self.backend_url,
             "max_questions": self.max_questions,
+            "address_is_fixed": bool(self._site_settings().get("BACKEND_URL")),
         })
         return frag
 

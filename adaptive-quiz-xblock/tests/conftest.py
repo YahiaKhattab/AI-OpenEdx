@@ -60,6 +60,9 @@ def backend():
 @pytest.fixture
 def block(backend):
     runtime = Mock(anonymous_student_id="anon")
+    # Studio, with someone who may edit the course. Tests about access replace this.
+    services = {"studio_user_permissions": Mock(can_write=lambda course: True)}
+    runtime.service = lambda _, name: services.get(name)
     xblock = AdaptiveQuizXBlock(runtime, DictFieldData({}), Mock())
     xblock._api = backend
     return xblock

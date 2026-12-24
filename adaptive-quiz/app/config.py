@@ -7,6 +7,9 @@ load_dotenv()
 
 MONGODB_URI = os.getenv("MONGODB_URI")
 
+# Shared with Open edX. Only requests that carry it are answered.
+BACKEND_SECRET = os.getenv("BACKEND_SECRET", "").strip()
+
 PROVIDER_KEY_NAMES = (
     "GROQ_API_KEY",
     "GEMINI_API_KEY",
@@ -25,6 +28,12 @@ if MASTERY_RULE not in MASTERY_RULES:
 
 if not MONGODB_URI:
     raise ValueError("Missing MONGODB_URI")
+
+if len(BACKEND_SECRET) < 20:
+    raise ValueError(
+        "BACKEND_SECRET is missing from .env or shorter than 20 characters. "
+        "tutor-plugin/adaptivequiz.yml creates one and says how to copy it."
+    )
 
 if not any(os.getenv(name) for name in PROVIDER_KEY_NAMES):
     raise ValueError(

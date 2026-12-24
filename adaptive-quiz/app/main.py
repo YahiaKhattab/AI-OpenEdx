@@ -1,17 +1,26 @@
+import logging
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from app.routers import quiz, question_bank, events, analytics
-from app.db.mongodb import connect_db, close_db
+from fastapi.responses import FileResponse
+
+from app.db.mongodb import close_db, connect_db
 from app.db.sqlite import init_sqlite
-import logging
+from app.routers import analytics, events, question_bank, quiz
+from app.security import guard
+
 logging.basicConfig(level=logging.INFO)
+
+STATIC = Path(__file__).resolve().parent.parent / "static"
 
 app = FastAPI(
     title="Adaptive Quiz API",
     description="AI-powered adaptive quiz backend for Open edX",
-    version="0.1.0"
+    version="0.1.0",
+    redoc_url=None,
 )
+app.middleware("http")(guard)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -23,6 +32,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
 @app.on_event("startup")
 async def startup():
     await connect_db()
@@ -37,4 +48,12 @@ app.include_router(question_bank.router)
 app.include_router(events.router)
 app.include_router(analytics.router)
 
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+
+@app.get("/tracker.js", include_in_schema=False)
+async def tracker_script():
+    return FileResponse(STATIC / "tracker.js", media_type="text/javascript")
+
+
+@app.get("/analytics.html", include_in_schema=False)
+async def analytics_page():
+    return FileResponse(STATIC / "analytics.html")
