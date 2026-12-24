@@ -1,0 +1,30 @@
+# The quiz backend with its own database. AI keys and BACKEND_SECRET come from adaptive-quiz/.env.
+#
+#   docker compose up --build
+#
+# To try it without keys, see docker-compose.demo.yml.
+name: adaptive-quiz
+
+services:
+  backend:
+    build: adaptive-quiz
+    env_file:
+      - path: adaptive-quiz/.env
+        required: false
+    environment:
+      MONGODB_URI: mongodb://mongo:27017  # the database below, not the one in .env
+    ports:
+      - "8100:8100"
+    volumes:
+      - analytics:/srv/data
+    depends_on:
+      - mongo
+
+  mongo:
+    image: mongo:8
+    volumes:
+      - questions:/data/db
+
+volumes:
+  analytics:
+  questions:

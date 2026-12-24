@@ -1,0 +1,25 @@
+# Adds a demo AI, so no keys and no .env are needed. It has its own database.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build --detach --wait
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml exec backend python -m demo.play_quiz
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml down --volumes
+name: adaptive-quiz-demo
+
+services:
+  backend:
+    env_file: !reset []
+    environment:
+      BACKEND_SECRET: demo-only-never-use-this-for-real
+      PROVIDER_ORDER: mistral
+      MISTRAL_API_KEY: demo
+      MISTRAL_API_BASE: http://demo-ai:9009/v1
+    ports: !override
+      - "127.0.0.1:8100:8100"
+    depends_on:
+      - demo-ai
+
+  demo-ai:
+    build: adaptive-quiz
+    command: ["uvicorn", "demo.fake_ai:app", "--host", "0.0.0.0", "--port", "9009"]
+    healthcheck:
+      disable: true

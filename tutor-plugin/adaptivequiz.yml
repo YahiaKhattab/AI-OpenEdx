@@ -1,9 +1,4 @@
-# Connects Open edX to the quiz backend.
-#
-#   cp tutor-plugin/adaptivequiz.yml "$(tutor plugins printroot)/"
-#   tutor plugins enable adaptivequiz && tutor config save
-#   printf '\nBACKEND_SECRET=%s\n' "$(tutor config printvalue ADAPTIVEQUIZ_SECRET)" >> adaptive-quiz/.env
-#   tutor local restart lms cms
+# Connects Open edX to the quiz. bash connect-openedx.sh installs it.
 name: adaptivequiz
 version: 1.0.0
 config:
@@ -15,6 +10,10 @@ config:
     BACKEND_URL: "http://host.docker.internal:8100"
 patches:
   openedx-common-settings: |
+    # The XBlock is mounted here, so it does not have to be installed again in every new container.
+    import sys
+    if "/mnt/adaptive-quiz-xblock" not in sys.path:
+        sys.path.append("/mnt/adaptive-quiz-xblock")
     XBLOCK_SETTINGS["adaptivequiz"] = {
         "BACKEND_URL": "{{ ADAPTIVEQUIZ_BACKEND_URL }}",
         "BACKEND_SECRET": "{{ ADAPTIVEQUIZ_SECRET }}",

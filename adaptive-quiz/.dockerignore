@@ -1,0 +1,6 @@
+# Keeps secrets and local data out of the image.
+.env*
+data/
+venv/
+tests/
+**/__pycache__/

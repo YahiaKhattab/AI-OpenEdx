@@ -32,7 +32,7 @@ if not MONGODB_URI:
 if len(BACKEND_SECRET) < 20:
     raise ValueError(
         "BACKEND_SECRET is missing from .env or shorter than 20 characters. "
-        "tutor-plugin/adaptivequiz.yml creates one and says how to copy it."
+        "Run bash connect-openedx.sh to create it."
     )
 
 if not any(os.getenv(name) for name in PROVIDER_KEY_NAMES):

@@ -1,7 +1,10 @@
 import base64
+import io
 import logging
-import math
 import re
+
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +142,7 @@ def _pick_evenly_spaced_pages(pages: list[dict], max_pages: int) -> list[dict]:
 
 def extract_text_from_pdf_base64(pdf_base64: str) -> dict:
     """
-    Extract text from a base64 PDF using PyMuPDF.
+    Extract text from a base64 PDF.
 
     Returns:
       {
@@ -150,27 +153,20 @@ def extract_text_from_pdf_base64(pdf_base64: str) -> dict:
       }
     """
     try:
-        import fitz  # PyMuPDF
-    except ImportError:
-        raise RuntimeError(
-            "PyMuPDF is not installed. Run: pip install pymupdf"
-        )
-
-    try:
         pdf_bytes = base64.b64decode(pdf_base64)
     except Exception as e:
         raise RuntimeError(f"Failed to decode base64 PDF: {e}")
 
     try:
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    except Exception as e:
-        raise RuntimeError(f"Failed to open PDF: {e}")
+        page_texts = [page.extract_text() for page in PdfReader(io.BytesIO(pdf_bytes)).pages]
+    except (PyPdfError, ValueError, KeyError, TypeError, AttributeError) as e:
+        logger.warning("[PDF] Could not read the file: %r", e)
+        raise RuntimeError("This PDF could not be read. It may be damaged or protected with a password.")
 
     raw_pages = []
-    total_pages = len(doc)
+    total_pages = len(page_texts)
 
-    for i, page in enumerate(doc, start=1):
-        text = page.get_text("text").strip()
+    for i, text in enumerate(page_texts, start=1):
         cleaned = _clean_extracted_text(text)
         if cleaned:
             raw_pages.append({
@@ -178,8 +174,6 @@ def extract_text_from_pdf_base64(pdf_base64: str) -> dict:
                 "text": cleaned,
                 "low_value": _is_low_value_page(cleaned, i, total_pages),
             })
-
-    doc.close()
 
     if not raw_pages:
         return {

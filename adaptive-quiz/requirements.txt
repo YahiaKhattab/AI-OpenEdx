@@ -7,4 +7,4 @@ pymongo==4.18.3
 httpx==0.28.1
 python-dotenv==1.2.2
 aiosqlite==0.22.1
-PyMuPDF==2.3
+pypdf[crypto]==7.4.2
